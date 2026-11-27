@@ -1,0 +1,477 @@
+from __future__ import annotations
+
+import io
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+
+import ebooklib
+import pytest
+from ebooklib import epub
+from support import PNG, Reply
+
+from lightnovel_get.cli import main
+from lightnovel_get.fetch import BotCheckError, FetchError, NotFoundError
+from lightnovel_get.model import Chapter, ChapterRef, Novel
+from lightnovel_get.sources import ParseError
+
+NOVEL_URL = "https://fake.test/dust-and-brass"
+
+
+def a_novel(**changes) -> Novel:
+    fields = dict(
+        title="Dust and Brass",
+        url=NOVEL_URL,
+        authors=("Mira Okonkwo-Vale",),
+        genres=("Fantasy", "Mystery"),
+        status="Ongoing",
+        description="A clockmaker repairs a town that forgot the hour.",
+        cover_url=None,
+        chapter_count=12,
+        source="fake",
+    )
+    return Novel(**{**fields, **changes})
+
+
+class FakeSource:
+    name = "fake"
+
+    def __init__(
+        self,
+        novel: Novel | None = None,
+        *,
+        novel_error: Exception | None = None,
+        failures: dict[int, BaseException] | None = None,
+    ) -> None:
+        self._novel = novel or a_novel()
+        self._novel_error = novel_error
+        self._failures = failures or {}
+        self.novel_requests: list[str] = []
+        self.chapter_requests: list[int] = []
+
+    def matches(self, url: str) -> bool:
+        return url.startswith("https://fake.test/")
+
+    def url_for(self, name: str) -> str:
+        return "https://fake.test/" + name.lower().replace(" ", "-")
+
+    def novel(self, url: str) -> Novel:
+        self.novel_requests.append(url)
+        if self._novel_error is not None:
+            raise self._novel_error
+        return self._novel
+
+    def chapters(self, novel: Novel, numbers: Sequence[int]) -> Iterator[Chapter]:
+        for number in numbers:
+            self.chapter_requests.append(number)
+            if number in self._failures:
+                raise self._failures[number]
+            ref = ChapterRef(
+                number, f"Chapter {number}: Gear {number}", f"{novel.url}/{number}"
+            )
+            yield Chapter(ref, f"<p>The clock struck {number}.</p>")
+
+
+class OtherSource(FakeSource):
+    name = "other"
+
+    def matches(self, url: str) -> bool:
+        return url.startswith("https://other.test/")
+
+    def url_for(self, name: str) -> str:
+        return "https://other.test/" + name.lower().replace(" ", "_")
+
+
+class Terminal(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+@pytest.fixture(autouse=True)
+def stdin_is_not_a_terminal(monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+
+
+@pytest.fixture
+def type_answers(monkeypatch):
+    def start(*lines: str) -> None:
+        monkeypatch.setattr(
+            "sys.stdin", Terminal("".join(line + "\n" for line in lines))
+        )
+
+    return start
+
+
+def run(source: FakeSource, *argv: str, others: tuple[FakeSource, ...] = ()) -> int:
+    return main(list(argv), make_sources=lambda fetcher: (source, *others))
+
+
+def chapter_documents(path: Path) -> list[str]:
+    book = epub.read_epub(str(path))
+    names = [book.get_item_with_id(item_id).get_name() for item_id, _ in book.spine]
+    return [name for name in names if name.startswith("chapter-")]
+
+
+def epub_files(directory: Path) -> list[str]:
+    return sorted(entry.name for entry in directory.iterdir())
+
+
+def test_selected_chapters_are_written_and_the_run_succeeds(tmp_path, capsys):
+    source = FakeSource()
+
+    code = run(source, NOVEL_URL, "--chapters", "2-4, 9", "--output", str(tmp_path))
+
+    target = tmp_path / "Dust and Brass (2-4, 9).epub"
+    assert code == 0
+    assert epub_files(tmp_path) == [target.name]
+    assert chapter_documents(target) == [f"chapter-{n:05d}.xhtml" for n in (2, 3, 4, 9)]
+    output = capsys.readouterr()
+    assert str(target) in output.out
+    assert "4 chapters" in output.out
+    assert output.err == ""
+
+
+def test_whole_novel_is_the_default_and_gets_the_plain_title_as_file_name(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    source = FakeSource(a_novel(title='Dust: "Brass" / Hours?', chapter_count=3))
+
+    code = run(source, NOVEL_URL)
+
+    assert code == 0
+    assert epub_files(tmp_path) == ["Dust Brass  Hours.epub"]
+    assert source.chapter_requests == [1, 2, 3]
+
+
+def test_novel_facts_are_shown(tmp_path, capsys):
+    source = FakeSource(a_novel(title="[bold]Dust[/bold] and Brass"))
+
+    run(source, NOVEL_URL, "-c", "1", "-o", str(tmp_path))
+
+    shown = capsys.readouterr().out
+    for fact in (
+        "[bold]Dust[/bold] and Brass",
+        "Mira Okonkwo-Vale",
+        "Ongoing",
+        "Fantasy, Mystery",
+        "12",
+        "fake",
+    ):
+        assert fact in shown
+
+
+def test_output_can_name_the_file(tmp_path):
+    target = tmp_path / "shelf" / "brass.epub"
+
+    code = run(FakeSource(), NOVEL_URL, "-c", "1-2", "-o", str(target))
+
+    assert code == 0
+    assert chapter_documents(target) == ["chapter-00001.xhtml", "chapter-00002.xhtml"]
+
+
+def test_existing_file_is_overwritten_when_stdin_is_not_a_terminal(tmp_path):
+    target = tmp_path / "brass.epub"
+    target.write_bytes(b"old")
+
+    code = run(FakeSource(), NOVEL_URL, "-c", "1", "-o", str(target))
+
+    assert code == 0
+    assert chapter_documents(target) == ["chapter-00001.xhtml"]
+
+
+def test_novel_name_goes_to_the_first_source_by_default(tmp_path):
+    first, second = FakeSource(), OtherSource()
+
+    run(first, "Dust And Brass", "-c", "1", "-o", str(tmp_path), others=(second,))
+
+    assert first.novel_requests == ["https://fake.test/dust-and-brass"]
+    assert second.novel_requests == []
+
+
+def test_novel_name_goes_to_the_named_source(tmp_path):
+    first, second = FakeSource(), OtherSource()
+
+    run(
+        first,
+        "Dust And Brass",
+        "--source",
+        "other",
+        "-c",
+        "1",
+        "-o",
+        str(tmp_path),
+        others=(second,),
+    )
+
+    assert first.novel_requests == []
+    assert second.novel_requests == ["https://other.test/dust_and_brass"]
+
+
+def test_novel_address_selects_the_source_that_matches(tmp_path):
+    first, second = FakeSource(), OtherSource()
+
+    run(first, "https://other.test/x", "-c", "1", "-o", str(tmp_path), others=(second,))
+
+    assert second.novel_requests == ["https://other.test/x"]
+
+
+def test_novel_address_without_a_scheme_is_an_address(tmp_path):
+    source = FakeSource()
+
+    run(source, "fake.test/dust-and-brass", "-c", "1", "-o", str(tmp_path))
+
+    assert source.novel_requests == ["https://fake.test/dust-and-brass"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [NOVEL_URL, "--chapters", "5-2"],
+        [NOVEL_URL, "--chapters", "one"],
+        ["Dust And Brass", "--source", "nowhere"],
+        ["https://unknown.test/novel"],
+        [],
+    ],
+)
+def test_usage_errors_return_2_and_make_no_request(argv, tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = FakeSource()
+
+    code = run(source, *argv)
+
+    assert code == 2
+    assert source.novel_requests == [] and source.chapter_requests == []
+    assert epub_files(tmp_path) == []
+    output = capsys.readouterr()
+    assert "usage:" in output.err and "error:" in output.err
+    assert output.out == ""
+
+
+def test_selection_past_the_last_chapter_returns_2_and_downloads_nothing(
+    tmp_path, capsys
+):
+    source = FakeSource()
+
+    code = run(source, NOVEL_URL, "-c", "13-", "-o", str(tmp_path))
+
+    assert code == 2
+    assert source.chapter_requests == []
+    assert epub_files(tmp_path) == []
+
+
+def test_failure_on_a_middle_chapter_saves_the_done_chapters_and_prints_the_rest(
+    tmp_path, capsys
+):
+    failed_url = f"{NOVEL_URL}/4"
+    source = FakeSource(
+        failures={4: ParseError(failed_url, "the chapter content was not found")}
+    )
+
+    code = run(source, NOVEL_URL, "-c", "1-5, 8, 10-", "-o", str(tmp_path))
+
+    partial = tmp_path / "Dust and Brass (1-3).epub"
+    assert code == 1
+    assert epub_files(tmp_path) == [partial.name]
+    assert chapter_documents(partial) == [f"chapter-{n:05d}.xhtml" for n in (1, 2, 3)]
+    output = capsys.readouterr()
+    assert "Chapter 4 stopped the run" in output.err
+    assert failed_url in output.err
+    assert str(partial) in output.out
+    assert "3 chapters" in output.out
+    command = (
+        f"lightnovel-get {NOVEL_URL} --chapters '4-5, 8, 10-12' --output {tmp_path}"
+    )
+    assert command in output.err.splitlines()
+
+
+def test_continue_command_for_a_named_file_names_a_new_file(tmp_path, capsys):
+    source = FakeSource(failures={3: FetchError(f"{NOVEL_URL}/3", "HTTP 500")})
+
+    code = run(
+        source,
+        NOVEL_URL,
+        "-c",
+        "1-4",
+        "-o",
+        str(tmp_path / "brass.epub"),
+        "--delay",
+        "0",
+    )
+
+    assert code == 1
+    assert epub_files(tmp_path) == ["brass (1-2).epub"]
+    command = f"lightnovel-get {NOVEL_URL} --chapters 3-4 --output '{tmp_path}/brass (3-4).epub' --delay 0"
+    assert command in capsys.readouterr().err.splitlines()
+
+
+def test_failure_on_the_first_chapter_saves_nothing(tmp_path, capsys):
+    source = FakeSource(failures={2: FetchError(f"{NOVEL_URL}/2", "HTTP 500")})
+
+    code = run(source, NOVEL_URL, "-c", "2-3", "-o", str(tmp_path))
+
+    assert code == 1
+    assert epub_files(tmp_path) == []
+    output = capsys.readouterr()
+    assert "Chapter 2 stopped the run" in output.err
+    assert "Nothing was saved" in output.err
+    assert "Saved" not in output.out
+
+
+def test_bot_check_on_the_novel_page_returns_1_with_the_message(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    source = FakeSource(novel_error=BotCheckError(NOVEL_URL, "bot check"))
+
+    code = run(source, NOVEL_URL)
+
+    assert code == 1
+    assert epub_files(tmp_path) == []
+    message = capsys.readouterr().err
+    assert "fake.test returned a Cloudflare bot check" in message
+    assert "does not go around bot checks" in message
+    assert "Try again later" in message
+
+
+def test_bot_check_during_the_download_saves_the_done_chapters(tmp_path, capsys):
+    source = FakeSource(failures={3: BotCheckError(f"{NOVEL_URL}/3", "bot check")})
+
+    code = run(source, NOVEL_URL, "-c", "1-5", "-o", str(tmp_path))
+
+    assert code == 1
+    assert epub_files(tmp_path) == ["Dust and Brass (1-2).epub"]
+    message = capsys.readouterr().err
+    assert (
+        "Cloudflare bot check" in message and "does not go around bot checks" in message
+    )
+    assert "--chapters 3-5" in message
+
+
+def test_novel_that_does_not_exist_returns_1(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = FakeSource(novel_error=NotFoundError(NOVEL_URL, "HTTP 404"))
+
+    code = run(source, "Dust And Brass")
+
+    assert code == 1
+    assert NOVEL_URL in capsys.readouterr().err
+
+
+def test_ctrl_c_after_a_chapter_saves_the_done_chapters_and_returns_130(
+    tmp_path, capsys
+):
+    source = FakeSource(failures={3: KeyboardInterrupt()})
+
+    code = run(source, NOVEL_URL, "-c", "1-4", "-o", str(tmp_path))
+
+    assert code == 130
+    assert chapter_documents(tmp_path / "Dust and Brass (1-2).epub") == [
+        "chapter-00001.xhtml",
+        "chapter-00002.xhtml",
+    ]
+    assert "--chapters 3-4" in capsys.readouterr().err
+
+
+def test_ctrl_c_before_a_chapter_is_done_saves_nothing_and_returns_130(tmp_path):
+    source = FakeSource(failures={1: KeyboardInterrupt()})
+
+    code = run(source, NOVEL_URL, "-c", "1-4", "-o", str(tmp_path))
+
+    assert code == 130
+    assert epub_files(tmp_path) == []
+
+
+def test_cover_is_downloaded_into_the_book(tmp_path, serve, capsys):
+    server = serve(Reply(body=PNG, headers={"Content-Type": "image/png"}))
+    source = FakeSource(a_novel(cover_url=server.url + "/covers/brass.png"))
+
+    code = run(
+        source, NOVEL_URL, "-c", "1", "-o", str(tmp_path / "brass.epub"), "--delay", "0"
+    )
+
+    assert code == 0
+    assert server.paths == ["/covers/brass.png"]
+    (cover,) = epub.read_epub(str(tmp_path / "brass.epub")).get_items_of_type(
+        ebooklib.ITEM_COVER
+    )
+    assert cover.get_name() == "cover.png"
+    assert cover.get_content() == PNG
+
+
+def test_failed_cover_download_gives_a_warning_and_a_book_without_cover(
+    tmp_path, serve, capsys
+):
+    server = serve(Reply(status=404))
+    source = FakeSource(a_novel(cover_url=server.url + "/covers/brass.png"))
+
+    code = run(
+        source,
+        NOVEL_URL,
+        "-c",
+        "1-2",
+        "-o",
+        str(tmp_path / "brass.epub"),
+        "--delay",
+        "0",
+    )
+
+    assert code == 0
+    assert "Warning: the book will have no cover" in capsys.readouterr().err
+    book = epub.read_epub(str(tmp_path / "brass.epub"))
+    assert list(book.get_items_of_type(ebooklib.ITEM_COVER)) == []
+    assert chapter_documents(tmp_path / "brass.epub") == [
+        "chapter-00001.xhtml",
+        "chapter-00002.xhtml",
+    ]
+
+
+def test_terminal_prompts_for_the_novel_and_the_chapters(
+    tmp_path, capsys, monkeypatch, type_answers
+):
+    monkeypatch.chdir(tmp_path)
+    source = FakeSource()
+    type_answers("", "Dust And Brass", "9-3", "2-3")
+
+    code = run(source)
+
+    assert code == 0
+    assert source.novel_requests == [NOVEL_URL]
+    assert epub_files(tmp_path) == ["Dust and Brass (2-3).epub"]
+    output = capsys.readouterr()
+    assert "1-50, 60, 100-, -20" in output.out
+    assert "'9-3' is not valid" in output.err
+
+
+def test_terminal_chapter_prompt_defaults_to_all(tmp_path, monkeypatch, type_answers):
+    monkeypatch.chdir(tmp_path)
+    source = FakeSource(a_novel(chapter_count=2))
+    type_answers("")
+
+    code = run(source, NOVEL_URL)
+
+    assert code == 0
+    assert epub_files(tmp_path) == ["Dust and Brass.epub"]
+
+
+def test_terminal_asks_before_an_overwrite(tmp_path, type_answers):
+    target = tmp_path / "brass.epub"
+    target.write_bytes(b"old")
+    source = FakeSource()
+    type_answers("n")
+
+    code = run(source, NOVEL_URL, "-c", "1", "-o", str(target))
+
+    assert code == 1
+    assert target.read_bytes() == b"old"
+    assert source.chapter_requests == []
+
+
+def test_terminal_overwrites_after_a_yes(tmp_path, type_answers):
+    target = tmp_path / "brass.epub"
+    target.write_bytes(b"old")
+    type_answers("y")
+
+    code = run(FakeSource(), NOVEL_URL, "-c", "1", "-o", str(target))
+
+    assert code == 0
+    assert chapter_documents(target) == ["chapter-00001.xhtml"]

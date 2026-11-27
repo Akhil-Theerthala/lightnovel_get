@@ -1,0 +1,158 @@
+from pathlib import Path
+
+import ebooklib
+import pytest
+from ebooklib import epub
+from support import PNG
+
+from lightnovel_get.epub import Cover, write_epub
+from lightnovel_get.model import Chapter, ChapterRef, Novel
+
+NOVEL = Novel(
+    title="Salt & Lanterns <Draft>",
+    url="https://novels.test/salt-and-lanterns.html",
+    authors=("Mira Okonkwo-Vale", "夜灯"),
+    genres=("Fantasy", "Mystery"),
+    status="Ongoing",
+    description="A ferry crosses a dry sea.\n\nNobody asks where it goes.",
+    cover_url=None,
+    chapter_count=40,
+    source="novelfull",
+)
+
+
+def chapter(number: int) -> Chapter:
+    ref = ChapterRef(
+        number,
+        f"Chapter {number}: Tide <{number}> & Salt",
+        f"https://novels.test/c{number}.html",
+    )
+    return Chapter(ref, f"<p>The ferry bell rang {number} times.</p>")
+
+
+def metadata(book: epub.EpubBook, name: str) -> list[str]:
+    return [value for value, _ in book.get_metadata("DC", name)]
+
+
+def spine_documents(book: epub.EpubBook) -> list[str]:
+    return [book.get_item_with_id(item_id).get_name() for item_id, _ in book.spine]
+
+
+def body_text(book: epub.EpubBook, name: str) -> str:
+    return book.get_item_with_href(name).get_body_content().decode()
+
+
+def test_metadata_cover_and_spine_are_read_back(tmp_path: Path):
+    path = tmp_path / "book.epub"
+
+    write_epub(
+        NOVEL, [chapter(3), chapter(4), chapter(10)], Cover(PNG, "cover.png"), path
+    )
+
+    book = epub.read_epub(str(path))
+    assert metadata(book, "title") == ["Salt & Lanterns <Draft>"]
+    assert metadata(book, "creator") == ["Mira Okonkwo-Vale", "夜灯"]
+    assert metadata(book, "description") == [
+        "A ferry crosses a dry sea.\n\nNobody asks where it goes."
+    ]
+    assert metadata(book, "subject") == ["Fantasy", "Mystery"]
+    assert metadata(book, "source") == [NOVEL.url]
+    assert metadata(book, "identifier") == [NOVEL.url]
+    assert metadata(book, "language") == ["en"]
+
+    (cover,) = book.get_items_of_type(ebooklib.ITEM_COVER)
+    assert cover.get_name() == "cover.png"
+    assert cover.media_type == "image/png"
+    assert cover.get_content() == PNG
+
+    assert spine_documents(book) == [
+        "cover.xhtml",
+        "title.xhtml",
+        "nav.xhtml",
+        "chapter-00003.xhtml",
+        "chapter-00004.xhtml",
+        "chapter-00010.xhtml",
+    ]
+
+
+def test_chapter_document_has_the_title_as_heading_and_the_chapter_text(tmp_path: Path):
+    path = tmp_path / "book.epub"
+
+    write_epub(NOVEL, [chapter(3)], None, path)
+
+    body = body_text(epub.read_epub(str(path)), "chapter-00003.xhtml")
+    assert "<h1>Chapter 3: Tide &lt;3&gt; &amp; Salt</h1>" in body
+    assert "<p>The ferry bell rang 3 times.</p>" in body
+
+
+def test_title_page_shows_the_novel_facts(tmp_path: Path):
+    path = tmp_path / "book.epub"
+
+    write_epub(NOVEL, [chapter(1)], None, path)
+
+    body = body_text(epub.read_epub(str(path)), "title.xhtml")
+    for expected in (
+        "Salt &amp; Lanterns &lt;Draft&gt;",
+        "Mira Okonkwo-Vale, 夜灯",
+        "Ongoing",
+        "Fantasy, Mystery",
+        "<p>A ferry crosses a dry sea.</p>",
+        "<p>Nobody asks where it goes.</p>",
+        f'href="{NOVEL.url}"',
+    ):
+        assert expected in body
+
+
+def test_contents_list_links_every_chapter_in_order(tmp_path: Path):
+    path = tmp_path / "book.epub"
+
+    write_epub(NOVEL, [chapter(1), chapter(2)], None, path)
+
+    book = epub.read_epub(str(path))
+    assert [(link.href, link.title) for link in book.toc] == [
+        ("title.xhtml", NOVEL.title),
+        ("chapter-00001.xhtml", "Chapter 1: Tide <1> & Salt"),
+        ("chapter-00002.xhtml", "Chapter 2: Tide <2> & Salt"),
+    ]
+
+
+def test_book_without_a_cover_has_no_cover_item(tmp_path: Path):
+    path = tmp_path / "book.epub"
+
+    write_epub(NOVEL, [chapter(1)], None, path)
+
+    book = epub.read_epub(str(path))
+    assert list(book.get_items_of_type(ebooklib.ITEM_COVER)) == []
+    assert spine_documents(book)[0] == "title.xhtml"
+
+
+def test_write_replaces_an_existing_file_and_leaves_no_other_file(tmp_path: Path):
+    path = tmp_path / "out" / "book.epub"
+    path.parent.mkdir()
+    path.write_bytes(b"old")
+
+    write_epub(NOVEL, [chapter(1)], None, path)
+
+    assert [entry.name for entry in path.parent.iterdir()] == ["book.epub"]
+    assert metadata(epub.read_epub(str(path)), "title") == [NOVEL.title]
+
+
+def test_failed_write_keeps_the_existing_file(tmp_path: Path):
+    path = tmp_path / "book.epub"
+    path.write_bytes(b"old")
+    unwritable_cover = Cover(data=object(), file_name="cover.png")
+
+    with pytest.raises(TypeError):
+        write_epub(NOVEL, [chapter(1)], unwritable_cover, path)
+
+    assert path.read_bytes() == b"old"
+    assert [entry.name for entry in tmp_path.iterdir()] == ["book.epub"]
+
+
+def test_cover_page_is_in_the_reading_order(tmp_path: Path):
+    path = tmp_path / "book.epub"
+
+    write_epub(NOVEL, [chapter(1)], Cover(PNG, "cover.png"), path)
+
+    book = epub.read_epub(str(path))
+    assert [linear for _, linear in book.spine] == ["yes", "yes", "yes", "yes"]
