@@ -1,37 +1,117 @@
-# Lightnovel_get
-Creating an epub file by downloading the novel from novelfull
+# lightnovel-get
 
-Currently you can download from Wuxiaworld, Novelfull, Additional sites will be added soon...
+`lightnovel-get` downloads a web novel and writes it as an EPUB file. The EPUB has the cover, the author, the genres, the description, and a contents list.
 
-The code only copies the novels and not the info about it.
+Novelfull is the only source now. Download only the novels that you have the right to read offline.
 
-How does the code work? Just enter the url and the number of chapters in the light novel and the rest will automatically be done.
-At the end you can specify the path where you want the file to be saved and give it the name you want.
+## Install
 
-Note: For those who are wondering which app to use to read.. I recommend '[Foliate](https://johnfactotum.github.io/foliate/)' on linux and '[Lithium](https://play.google.com/store/apps/details?id=com.faultexception.reader&hl=en_IN&gl=US)' on android...
+You need [uv](https://docs.astral.sh/uv/) and Python 3.13 or later.
 
-Pre-requisites
-You need BeautifulSoup, ebooklib, requests packages. If you don't have you can install them using:
+To install the command from a clone of this repository, run this command:
 
-            pip3 install bs4
-            pip3 install ebooklib
-            pip3 install requests
-            sudo apt-get install python3-lxml
-            
-  in the terminal.
-      
-Instructions:
-1.Download the python script and unzip it.
+```bash
+uv tool install .
+```
 
-2.In Case The Script Was Not Updated According To The Changes In Website, You Might Refer The [BeautifulSoup](https://www.crummy.com/software/BeautifulSoup/bs4/doc/) Docs To Make Changes Accordingly.
+To run the tool from the clone with no install, put `uv run` before each command:
 
-3.To run, open CMD/Terminal, navigate to the unzip location And type :
-    Linux   - python3 code.py    
-    Windows - python code.py or py code.py
+```bash
+uv run lightnovel-get --help
+```
 
-4.EPUB file will be saved at the location you have given.
- 
- 
- Screenshots:
- ![image](https://user-images.githubusercontent.com/85566221/124462607-837db100-ddaf-11eb-8808-eee06115092c.png)
- ![image](https://user-images.githubusercontent.com/85566221/121202989-5cf15680-c893-11eb-93ee-9332d20081d2.png)
+## Download a novel
+
+To answer questions in the terminal, run the command with no arguments:
+
+```bash
+lightnovel-get
+```
+
+The tool asks for the novel name or the novel address. It shows the title, the author, the status, the genres, and the chapter count. Then it asks which chapters you want and shows a progress bar during the download.
+
+To skip the questions, give the values as arguments:
+
+```bash
+lightnovel-get "Martial World" --chapters 1-50 --output ~/Books
+```
+
+```bash
+lightnovel-get https://novelfull.com/martial-world.html --chapters 100- --output ~/Books/mw-part-2.epub
+```
+
+When the input is not a terminal, the tool asks no questions. A missing `--chapters` then means all chapters.
+
+## Options
+
+| Option | Meaning | Default |
+|---|---|---|
+| `NOVEL` | The novel address, or the novel name as the site writes it. | The tool asks. |
+| `-c`, `--chapters SPEC` | The chapters to download. | `all` |
+| `-o`, `--output PATH` | A directory, or a file path that ends in `.epub`. | The current directory |
+| `--source NAME` | The site to use for a novel name. | `novelfull` |
+| `--delay SECONDS` | The time to wait between requests. | `0.5` |
+| `--version` | Print the version. | |
+
+The default file name is `<Title>.epub` for the full novel and `<Title> (<chapters>).epub` for a part.
+
+## Select chapters
+
+Chapter numbers are positions in the chapter list of the site. They start at 1. A prologue is usually number 1, so "Chapter 1" can be number 2.
+
+| SPEC | Chapters |
+|---|---|
+| `all` | Every chapter |
+| `7` | Chapter 7 |
+| `1-50` | Chapters 1 to 50 |
+| `100-` | Chapter 100 to the last chapter |
+| `-20` | Chapters 1 to 20 |
+| `1-50, 60, 100-` | A list of the forms above |
+
+A range that ends after the last chapter stops at the last chapter.
+
+## If a download stops
+
+A failed chapter or Ctrl-C stops the download. The tool then writes an EPUB with the chapters that it has, and prints the command that downloads the remaining chapters:
+
+```text
+Chapter 37 stopped the run. The request for https://novelfull.com/... failed: HTTP 503 (after 4 attempts).
+Saved Martial World (30-36).epub (7 chapters, 215.9 kB)
+To continue with the remaining chapters, run this command:
+lightnovel-get https://novelfull.com/martial-world.html --chapters '37-40, 60, 100-2276'
+```
+
+The tool retries a timeout, a failed connection, HTTP 429, and HTTP 5xx three times.
+
+If the site returns a Cloudflare bot check, the tool reports the bot check and stops. The tool does not go around bot checks.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The EPUB has every selected chapter. |
+| 1 | The download failed or stopped early. |
+| 2 | An argument is not valid. |
+| 130 | You pressed Ctrl-C. |
+
+## Read the EPUB
+
+[Foliate](https://johnfactotum.github.io/foliate/) on Linux and [Lithium](https://play.google.com/store/apps/details?id=com.faultexception.reader) on Android open EPUB files.
+
+## Develop
+
+Run the tests:
+
+```bash
+uv run pytest
+```
+
+The tests use invented pages and a server on `127.0.0.1`. They send no request to a real site.
+
+| Module | Job |
+|---|---|
+| `src/lightnovel_get/model.py` | The `Novel`, `ChapterRef`, `Chapter`, and `ChapterSelection` types |
+| `src/lightnovel_get/fetch.py` | The HTTP client with the delay, the retries, and the bot check error |
+| `src/lightnovel_get/sources/` | One module for each site, and the `Source` protocol |
+| `src/lightnovel_get/epub.py` | The EPUB writer |
+| `src/lightnovel_get/cli.py` | The arguments, the questions, and the progress bar |
+
+To add a site, write a class in `src/lightnovel_get/sources/` that has the members of the `Source` protocol. Then add the class to `default_sources` in `src/lightnovel_get/sources/__init__.py`. `NovelfullSource` in `src/lightnovel_get/sources/novelfull.py` is the example.
