@@ -10,7 +10,13 @@ import pytest
 from ebooklib import epub
 from support import JPEG, PNG
 
-from lightnovel_get.epub import Book, BookChapter, cover_from_bytes, write_epub
+from lightnovel_get.epub import (
+    Book,
+    BookChapter,
+    cover_from_bytes,
+    write_epub,
+    xml_safe,
+)
 from lightnovel_get.model import Cover
 
 GIF = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"
@@ -277,3 +283,57 @@ def test_cover_media_type_comes_from_the_bytes(
 )
 def test_a_cover_that_is_not_an_image_is_refused(data: bytes):
     assert cover_from_bytes(data) is None
+
+
+def test_xml_safe_removes_only_the_characters_that_xml_forbids():
+    allowed = "Tide\t\n\r é \ud7ff\ue000\ufffd \U0001f56f\U0010ffff"
+    forbidden = "\x00\x01\x08\x0b\x0c\x0e\x1f\ud800\udfff\ufffe\uffff"
+
+    assert xml_safe(forbidden[:5] + allowed + forbidden[5:]) == allowed
+
+
+def test_a_control_character_in_a_title_does_not_stop_the_write(tmp_path: Path):
+    path = tmp_path / "book.epub"
+
+    def bad(text: str) -> str:
+        return f"{text[:1]}\x01{text[1:]}"
+
+    clean = a_book(7)
+    (seventh,) = clean.chapters
+    write_epub(
+        replace(
+            clean,
+            identifier=bad(clean.identifier),
+            title=bad(clean.title),
+            language=bad(clean.language),
+            authors=tuple(map(bad, clean.authors)),
+            genres=tuple(map(bad, clean.genres)),
+            status=bad("Ongoing"),
+            description=bad(clean.description),
+            source_url=bad(clean.source_url),
+            chapters=(
+                BookChapter(seventh.file_name, bad(seventh.title), bad(seventh.body)),
+            ),
+        ),
+        path,
+    )
+
+    with zipfile.ZipFile(path) as archive:
+        assert [
+            entry.filename
+            for entry in archive.infolist()
+            if b"\x01" in archive.read(entry)
+        ] == []
+    book = epub.read_epub(str(path))
+    assert metadata(book, "identifier") == [clean.identifier]
+    assert metadata(book, "title") == [clean.title]
+    assert metadata(book, "language") == [clean.language]
+    assert metadata(book, "creator") == list(clean.authors)
+    assert metadata(book, "subject") == list(clean.genres)
+    assert metadata(book, "description") == [clean.description]
+    assert metadata(book, "source") == [clean.source_url]
+    assert [link.title for link in book.toc] == [clean.title, seventh.title]
+    assert "Status: Ongoing" in body_text(book, "title.xhtml")
+    chapter_body = body_text(book, seventh.file_name)
+    assert "<h1>Chapter 7: Tide &lt;7&gt; &amp; Salt</h1>" in chapter_body
+    assert seventh.body in chapter_body

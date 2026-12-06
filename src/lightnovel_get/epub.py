@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape
 from pathlib import Path
 
@@ -25,6 +25,7 @@ _COVER_SIGNATURES = {
     "image/gif": re.compile(rb"GIF8[79]a"),
     "image/webp": re.compile(rb"RIFF.{4}WEBP", re.DOTALL),
 }
+_FORBIDDEN_IN_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,10 @@ def cover_from_bytes(data: bytes) -> Cover | None:
     return None
 
 
+def xml_safe(text: str) -> str:
+    return _FORBIDDEN_IN_XML.sub("", text)
+
+
 class _DeflatedWriter(epub.EpubWriter):
     def zipinfo(self, name: str) -> zipfile.ZipInfo:
         info = super().zipinfo(name)
@@ -64,6 +69,7 @@ class _DeflatedWriter(epub.EpubWriter):
 
 
 def write_epub(book: Book, path: Path) -> None:
+    book = _xml_safe_book(book)
     package = epub.EpubBook()
     package.set_identifier(book.identifier)
     package.set_title(book.title)
@@ -122,6 +128,28 @@ def write_epub(book: Book, path: Path) -> None:
             os.close(folder)
     finally:
         partial.unlink(missing_ok=True)
+
+
+def _xml_safe_book(book: Book) -> Book:
+    return replace(
+        book,
+        identifier=xml_safe(book.identifier),
+        title=xml_safe(book.title),
+        language=xml_safe(book.language),
+        authors=tuple(map(xml_safe, book.authors)),
+        genres=tuple(map(xml_safe, book.genres)),
+        status=None if book.status is None else xml_safe(book.status),
+        description=xml_safe(book.description),
+        source_url=xml_safe(book.source_url),
+        chapters=tuple(
+            BookChapter(
+                xml_safe(chapter.file_name),
+                xml_safe(chapter.title),
+                xml_safe(chapter.body),
+            )
+            for chapter in book.chapters
+        ),
+    )
 
 
 def _title_page(book: Book) -> str:
