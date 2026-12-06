@@ -390,7 +390,7 @@ def test_cover_is_downloaded_into_the_book(tmp_path, serve, capsys):
     )
 
     assert code == 0
-    assert server.paths == ["/covers/brass.png"]
+    assert server.paths == ["/robots.txt", "/covers/brass.png"]
     (cover,) = epub.read_epub(str(tmp_path / "brass.epub")).get_items_of_type(
         ebooklib.ITEM_COVER
     )

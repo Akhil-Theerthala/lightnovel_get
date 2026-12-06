@@ -1,11 +1,29 @@
 from __future__ import annotations
 
+import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from urllib.parse import urlsplit
+from urllib.robotparser import RobotFileParser
 
 import requests
 
 from lightnovel_get import __version__
+
+AGENT = "lightnovel-get"
+MIN_DELAY = 0.5
+
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_CHALLENGE_MARKERS = ("<title>just a moment...</title>", "/cdn-cgi/challenge-platform/")
+_LOGIN_PATH = re.compile(r"/(?:login|auth)(?![a-z])", re.IGNORECASE)
+_LOST = (
+    requests.Timeout,
+    requests.ConnectionError,
+    requests.exceptions.ChunkedEncodingError,
+)
 
 
 class FetchError(Exception):
@@ -15,29 +33,109 @@ class FetchError(Exception):
         self.reason = reason
 
 
-class BotCheckError(FetchError):
-    pass
-
-
 class NotFoundError(FetchError):
     pass
+
+
+class BlockedError(FetchError):
+    pass
+
+
+class BotCheckError(BlockedError):
+    pass
+
+
+class LoginWallError(BlockedError):
+    pass
+
+
+class RobotsError(BlockedError):
+    pass
+
+
+@dataclass(frozen=True)
+class Retry:
+    wait: float | None
+
+
+@dataclass(frozen=True)
+class Waiting:
+    url: str
+    seconds: float
+    reason: str
+
+
+def classify(
+    status: int, headers: Mapping[str, str], requested: str, final: str, head: str
+) -> FetchError | Retry | None:
+    if headers.get("cf-mitigated", "").lower() == "challenge" or (
+        status in (403, 503) and _is_challenge(head)
+    ):
+        return BotCheckError(requested, f"HTTP {status}, a bot check")
+    if _LOGIN_PATH.search(urlsplit(final).path) and not _LOGIN_PATH.search(
+        urlsplit(requested).path
+    ):
+        return LoginWallError(requested, f"the site sent the request to {final}")
+    if status in (429, 503):
+        return Retry(parse_retry_after(headers.get("Retry-After"), _date(headers)))
+    if status >= 500:
+        return Retry(None)
+    if status == 404:
+        return NotFoundError(requested, "HTTP 404, the page does not exist")
+    if status >= 400:
+        return FetchError(requested, f"HTTP {status}")
+    return None
+
+
+def parse_retry_after(value: str | None, now: datetime | None) -> float | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdigit():
+        return float(value)
+    try:
+        then = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if now is None:
+        return None
+    return max(0.0, (then - now).total_seconds())
+
+
+def _is_challenge(head: str) -> bool:
+    start = head.lower()
+    return any(marker in start for marker in _CHALLENGE_MARKERS)
+
+
+def _date(headers: Mapping[str, str]) -> datetime | None:
+    try:
+        return parsedate_to_datetime(headers.get("Date", ""))
+    except (TypeError, ValueError):
+        return None
 
 
 class Fetcher:
     def __init__(
         self,
-        delay: float = 0.5,
+        delay: float = 1.0,
         timeout: float = 30.0,
         retries: int = 3,
         sleep: Callable[[float], None] = time.sleep,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        max_wait: float = 120.0,
+        on_wait: Callable[[Waiting], None] | None = None,
     ) -> None:
         self._delay = delay
         self._timeout = timeout
         self._retries = retries
         self._sleep = sleep
+        self._clock = clock
+        self._max_wait = max_wait
+        self._on_wait = on_wait
         self._session = requests.Session()
-        self._session.headers["User-Agent"] = f"lightnovel-get/{__version__}"
-        self._used = False
+        self._session.headers["User-Agent"] = f"{AGENT}/{__version__}"
+        self._hosts: dict[str, _Host] = {}
 
     def text(self, url: str) -> str:
         response = self._get(url)
@@ -50,40 +148,80 @@ class Fetcher:
         return self._get(url).content
 
     def _get(self, url: str) -> requests.Response:
+        host = self._host(url)
+        if not host.robots.can_fetch(AGENT, url):
+            raise RobotsError(url, "does not permit this address")
         attempts = self._retries + 1
-        failure = ""
         for attempt in range(attempts):
-            self._pause(attempt)
             try:
-                response = self._session.get(url, timeout=self._timeout)
-            except (
-                requests.Timeout,
-                requests.ConnectionError,
-                requests.exceptions.ChunkedEncodingError,
-            ) as error:
-                failure = _describe(error)
-                continue
+                response = self._send(host, url)
+            except _LOST as error:
+                failure, waiting = _describe(error), None
             except requests.RequestException as error:
                 raise FetchError(url, str(error)) from error
-            if response.headers.get("cf-mitigated", "").lower() == "challenge":
-                raise BotCheckError(url, "the host returned a Cloudflare bot check")
-            status = response.status_code
-            if status == 404:
-                raise NotFoundError(url, "HTTP 404, the page does not exist")
-            if status == 429 or status >= 500:
-                failure = f"HTTP {status}"
+            else:
+                head = response.content[:1024].decode("utf-8", "replace")
+                decision = classify(
+                    response.status_code, response.headers, url, response.url, head
+                )
+                if decision is None:
+                    return response
+                if isinstance(decision, FetchError):
+                    raise decision
+                failure = f"HTTP {response.status_code}"
+                seconds = 2.0**attempt if decision.wait is None else decision.wait
+                waiting = Waiting(url, seconds, failure)
+            if attempt == self._retries:
+                break
+            if waiting is None:
+                self._sleep(2.0**attempt)
                 continue
-            if status >= 400:
-                raise FetchError(url, f"HTTP {status}")
-            return response
+            if waiting.seconds > self._max_wait:
+                raise FetchError(
+                    url,
+                    f"the site asks for a wait of {waiting.seconds:g} seconds,"
+                    f" more than {self._max_wait:g} seconds",
+                )
+            if self._on_wait is not None:
+                self._on_wait(waiting)
+            self._sleep(waiting.seconds)
         raise FetchError(url, f"{failure} (after {attempts} attempts)")
 
-    def _pause(self, attempt: int) -> None:
-        if attempt:
-            self._sleep(max(self._delay, 2.0 ** (attempt - 1)))
-        elif self._used:
-            self._sleep(self._delay)
-        self._used = True
+    def _host(self, url: str) -> _Host:
+        parts = urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        if origin not in self._hosts:
+            self._hosts[origin] = self._visit(origin, url, parts.hostname)
+        return self._hosts[origin]
+
+    def _visit(self, origin: str, url: str, hostname: str | None) -> _Host:
+        host = _Host(RobotFileParser(), self._delay)
+        try:
+            response = self._send(host, origin + "/robots.txt")
+        except requests.RequestException as error:
+            raise RobotsError(url, f"could not be read: {_describe(error)}") from error
+        if response.status_code >= 500:
+            raise RobotsError(url, f"could not be read: HTTP {response.status_code}")
+        host.robots.parse(response.text.splitlines() if response.ok else [])
+        floor = 0.0 if hostname in _LOCAL_HOSTS else MIN_DELAY
+        crawl_delay = float(host.robots.crawl_delay(AGENT) or 0)
+        host.interval = max(self._delay, floor, crawl_delay)
+        return host
+
+    def _send(self, host: _Host, url: str) -> requests.Response:
+        if host.last_start is not None:
+            wait = host.last_start + host.interval - self._clock()
+            if wait > 0:
+                self._sleep(wait)
+        host.last_start = self._clock()
+        return self._session.get(url, timeout=self._timeout)
+
+
+@dataclass
+class _Host:
+    robots: RobotFileParser
+    interval: float
+    last_start: float | None = None
 
 
 def _describe(error: requests.RequestException) -> str:

@@ -1,12 +1,41 @@
-import pytest
-from support import Reply
+import socket
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 
-from lightnovel_get.fetch import BotCheckError, Fetcher, FetchError, NotFoundError
+import pytest
+from support import FixtureServer, Reply
+
+from lightnovel_get.fetch import (
+    BlockedError,
+    BotCheckError,
+    Fetcher,
+    FetchError,
+    LoginWallError,
+    NotFoundError,
+    Retry,
+    RobotsError,
+    Waiting,
+    classify,
+    parse_retry_after,
+)
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
 
 
 def quiet_fetcher(**options) -> tuple[Fetcher, list[float]]:
-    sleeps: list[float] = []
-    return Fetcher(sleep=sleeps.append, **options), sleeps
+    clock = options.pop("clock", None) or FakeClock()
+    return Fetcher(sleep=clock.sleep, clock=clock, **options), clock.sleeps
 
 
 def test_bot_check_raises_after_exactly_one_request(serve):
@@ -19,7 +48,7 @@ def test_bot_check_raises_after_exactly_one_request(serve):
     with pytest.raises(BotCheckError) as raised:
         fetcher.text(server.url + "/novel.html")
 
-    assert server.paths == ["/novel.html"]
+    assert server.paths == ["/robots.txt", "/novel.html"]
     assert raised.value.url == server.url + "/novel.html"
 
 
@@ -32,24 +61,25 @@ def test_bot_check_header_wins_over_a_retryable_status(serve):
     with pytest.raises(BotCheckError):
         fetcher.text(server.url + "/")
 
-    assert len(server.paths) == 1
+    assert server.paths == ["/robots.txt", "/"]
 
 
 def test_server_error_then_success_returns_the_page(serve):
     server = serve(Reply(status=500), Reply(body=b"<p>ok</p>"))
-    fetcher, sleeps = quiet_fetcher()
+    fetcher, sleeps = quiet_fetcher(delay=0)
 
     assert fetcher.text(server.url + "/page") == "<p>ok</p>"
-    assert server.paths == ["/page", "/page"]
-    assert len(sleeps) == 1 and sleeps[0] > 0
+    assert server.paths == ["/robots.txt", "/page", "/page"]
+    assert sleeps == [1.0]
 
 
 def test_too_many_requests_is_retried(serve):
     server = serve(Reply(status=429), Reply(status=429), Reply(body=b"ok"))
-    fetcher, _ = quiet_fetcher()
+    fetcher, sleeps = quiet_fetcher(delay=0)
 
     assert fetcher.content(server.url + "/") == b"ok"
-    assert len(server.paths) == 3
+    assert server.paths == ["/robots.txt", "/", "/", "/"]
+    assert sleeps == [1.0, 2.0]
 
 
 def test_not_found_raises_without_a_retry(serve):
@@ -59,7 +89,7 @@ def test_not_found_raises_without_a_retry(serve):
     with pytest.raises(NotFoundError):
         fetcher.text(server.url + "/missing")
 
-    assert len(server.paths) == 1
+    assert server.paths == ["/robots.txt", "/missing"]
 
 
 def test_plain_forbidden_is_a_fetch_error_and_not_a_bot_check(serve):
@@ -69,27 +99,33 @@ def test_plain_forbidden_is_a_fetch_error_and_not_a_bot_check(serve):
     with pytest.raises(FetchError) as raised:
         fetcher.text(server.url + "/")
 
-    assert not isinstance(raised.value, (BotCheckError, NotFoundError))
-    assert len(server.paths) == 1
+    assert not isinstance(raised.value, (BlockedError, NotFoundError))
+    assert server.paths == ["/robots.txt", "/"]
 
 
 def test_repeated_server_errors_stop_after_the_retry_limit(serve):
     server = serve(*[Reply(status=502)] * 5)
     fetcher, _ = quiet_fetcher(retries=2)
 
-    with pytest.raises(FetchError):
+    with pytest.raises(FetchError) as raised:
         fetcher.text(server.url + "/")
 
-    assert len(server.paths) == 3
+    assert server.paths == ["/robots.txt", "/", "/", "/"]
+    assert "after 3 attempts" in raised.value.reason
 
 
-def test_refused_connection_raises_fetch_error(closed_port_url):
-    fetcher, sleeps = quiet_fetcher(retries=1, timeout=2.0)
+def test_refused_connection_raises_fetch_error(serve):
+    server = serve(Reply(body=b"a"))
+    fetcher, sleeps = quiet_fetcher(retries=1, timeout=2.0, delay=0)
+    fetcher.text(server.url + "/a")
+    server.close()
 
-    with pytest.raises(FetchError):
-        fetcher.text(closed_port_url + "/")
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(server.url + "/b")
 
-    assert len(sleeps) == 1
+    assert not isinstance(raised.value, BlockedError)
+    assert raised.value.reason == "the connection failed (after 2 attempts)"
+    assert sleeps == [1.0]
 
 
 def test_delay_is_slept_between_requests_but_not_before_the_first(serve):
@@ -99,7 +135,8 @@ def test_delay_is_slept_between_requests_but_not_before_the_first(serve):
     for path in ("/1", "/2", "/3"):
         fetcher.content(server.url + path)
 
-    assert sleeps == [0.25, 0.25]
+    assert server.paths == ["/robots.txt", "/1", "/2", "/3"]
+    assert sleeps == [0.25, 0.25, 0.25]
 
 
 def test_user_agent_names_the_tool(serve):
@@ -124,4 +161,297 @@ def test_robots_reply_does_not_take_a_reply_from_the_queue(serve):
 
     assert fetcher.text(server.url + "/robots.txt") == "User-agent: *"
     assert fetcher.text(server.url + "/page") == "page"
-    assert server.paths == ["/robots.txt", "/page"]
+    assert server.paths == ["/robots.txt", "/robots.txt", "/page"]
+
+
+PAGE = "https://novel.test/the-lantern-archivist/chapter-5.html"
+CHALLENGE_PAGE = (
+    '<!DOCTYPE html><html lang="en-US"><head><title>Just a moment...</title>'
+)
+
+
+def test_classify_header_challenge():
+    for status in (403, 503, 200):
+        decision = classify(status, {"cf-mitigated": "challenge"}, PAGE, PAGE, "")
+
+        assert isinstance(decision, BotCheckError)
+        assert decision.url == PAGE
+
+
+def test_classify_challenge_page_with_no_header():
+    for status in (403, 503):
+        assert isinstance(
+            classify(status, {}, PAGE, PAGE, CHALLENGE_PAGE), BotCheckError
+        )
+    assert classify(200, {}, PAGE, PAGE, CHALLENGE_PAGE) is None
+
+
+def test_classify_login_redirect():
+    login = "https://novel.test/auth/login?next=/the-lantern-archivist"
+    author = "https://novel.test/author/mira-okonkwo-vale"
+    login_page = "https://novel.test/login"
+
+    assert isinstance(classify(200, {}, PAGE, login, ""), LoginWallError)
+    assert isinstance(classify(404, {}, PAGE, login_page, ""), LoginWallError)
+    assert classify(200, {}, PAGE, author, "") is None
+    assert classify(200, {}, login_page, login_page, "") is None
+
+
+def test_classify_429_gives_retry_with_the_wait():
+    assert classify(429, {"Retry-After": "3"}, PAGE, PAGE, "") == Retry(3.0)
+    assert classify(429, {}, PAGE, PAGE, "") == Retry(None)
+
+
+def test_classify_503_gives_retry():
+    assert classify(503, {}, PAGE, PAGE, "") == Retry(None)
+    assert classify(503, {"Retry-After": "7"}, PAGE, PAGE, "<p>Busy</p>") == Retry(7.0)
+
+
+def test_classify_other_5xx_gives_retry_with_no_wait():
+    for status in (500, 502, 504):
+        assert classify(status, {"Retry-After": "9"}, PAGE, PAGE, "") == Retry(None)
+
+
+def test_classify_404():
+    decision = classify(404, {}, PAGE, PAGE, "")
+
+    assert isinstance(decision, NotFoundError)
+    assert decision.url == PAGE
+
+
+def test_classify_other_4xx():
+    for status in (400, 403, 410):
+        decision = classify(status, {}, PAGE, PAGE, "<p>No</p>")
+
+        assert isinstance(decision, FetchError)
+        assert not isinstance(decision, (BlockedError, NotFoundError))
+        assert str(status) in decision.reason
+
+
+def test_classify_200_gives_none():
+    assert classify(200, {}, PAGE, PAGE, "<p>The text</p>") is None
+    assert classify(304, {}, PAGE, PAGE, "") is None
+
+
+def test_retry_after_seconds_and_http_date():
+    now = datetime(2026, 12, 6, 12, 0, 0, tzinfo=UTC)
+    later = format_datetime(now + timedelta(seconds=30), usegmt=True)
+    earlier = format_datetime(now - timedelta(seconds=30), usegmt=True)
+
+    assert parse_retry_after("3", now) == 3.0
+    assert parse_retry_after(later, now) == 30.0
+    assert parse_retry_after(earlier, now) == 0.0
+    assert parse_retry_after(None, now) is None
+    assert parse_retry_after("soon", now) is None
+    assert parse_retry_after("-5", now) is None
+
+
+def test_classify_reads_an_http_date_against_the_date_header():
+    date = "Sun, 06 Dec 2026 12:00:00 GMT"
+    headers = {"Date": date, "Retry-After": "Sun, 06 Dec 2026 12:00:20 GMT"}
+
+    assert classify(429, headers, PAGE, PAGE, "") == Retry(20.0)
+
+
+def test_interval_runs_from_start_to_start_with_a_fake_clock():
+    clock = FakeClock()
+
+    def respond(path: str) -> Reply:
+        clock.now += 0.3
+        return Reply(body=b"page")
+
+    server = FixtureServer(respond).start()
+    try:
+        fetcher, sleeps = quiet_fetcher(delay=1.0, clock=clock)
+        for path in ("/1", "/2", "/3"):
+            fetcher.text(server.url + path)
+    finally:
+        server.close()
+
+    assert server.paths == ["/robots.txt", "/1", "/2", "/3"]
+    assert sleeps == pytest.approx([0.7, 0.7, 0.7])
+
+
+def test_the_default_interval_is_one_second(serve):
+    server = serve(Reply(body=b"a"), Reply(body=b"b"))
+    fetcher, sleeps = quiet_fetcher()
+
+    fetcher.text(server.url + "/a")
+    fetcher.text(server.url + "/b")
+
+    assert sleeps == [1.0, 1.0]
+
+
+def test_a_wait_that_the_site_asks_for_is_kept_and_reported(serve):
+    server = serve(Reply(status=429, headers={"Retry-After": "3"}), Reply(body=b"ok"))
+    waits: list[Waiting] = []
+    fetcher, sleeps = quiet_fetcher(delay=0, on_wait=waits.append)
+
+    assert fetcher.text(server.url + "/5") == "ok"
+
+    assert server.paths == ["/robots.txt", "/5", "/5"]
+    assert sleeps == [3.0]
+    assert waits == [Waiting(server.url + "/5", 3.0, "HTTP 429")]
+
+
+def test_a_wait_above_max_wait_stops(serve):
+    server = serve(
+        Reply(status=503, headers={"Retry-After": "600"}), Reply(body=b"late")
+    )
+    waits: list[Waiting] = []
+    fetcher, sleeps = quiet_fetcher(delay=0, max_wait=120.0, on_wait=waits.append)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(server.url + "/")
+
+    assert "600 seconds" in raised.value.reason
+    assert server.paths == ["/robots.txt", "/"]
+    assert sleeps == [] and waits == []
+
+
+@pytest.fixture
+def novel_test(monkeypatch):
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    resolve = socket.getaddrinfo
+
+    def loopback(host, *args, **kwargs):
+        assert host == "novel.test", f"a lookup of {host} must not leave the machine"
+        return resolve("127.0.0.1", *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", loopback)
+
+
+def test_delay_below_the_minimum_is_raised_for_a_real_host(serve, novel_test):
+    server = serve(Reply(body=b"a"), Reply(body=b"b"))
+    site = server.url.replace("127.0.0.1", "novel.test")
+    fetcher, sleeps = quiet_fetcher(delay=0.1)
+
+    fetcher.text(site + "/a")
+    fetcher.text(site + "/b")
+
+    assert server.paths == ["/robots.txt", "/a", "/b"]
+    assert sleeps == [0.5, 0.5]
+
+
+def test_delay_zero_is_kept_for_the_local_host(serve):
+    server = serve(Reply(body=b"a"), Reply(body=b"b"))
+    fetcher, sleeps = quiet_fetcher(delay=0)
+
+    fetcher.text(server.url + "/a")
+    fetcher.text(server.url + "/b")
+
+    assert server.paths == ["/robots.txt", "/a", "/b"]
+    assert sleeps == []
+
+
+def robots(text: str) -> Reply:
+    return Reply(body=text.encode(), headers={"Content-Type": "text/plain"})
+
+
+def test_robots_disallow_stops_with_no_page_request(serve):
+    rules = robots("User-agent: *\nDisallow: /the-lantern-archivist/\n")
+    server = serve(Reply(body=b"open"), robots=rules)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/the-lantern-archivist/chapter-1.html")
+    assert fetcher.text(server.url + "/the-lantern-archivist.html") == "open"
+
+    assert raised.value.url == server.url + "/the-lantern-archivist/chapter-1.html"
+    assert server.paths == ["/robots.txt", "/the-lantern-archivist.html"]
+
+
+def test_robots_rules_for_the_tool_name_apply(serve):
+    rules = robots(
+        "User-agent: lightnovel-get\nDisallow: /\n\nUser-agent: *\nAllow: /\n"
+    )
+    server = serve(Reply(body=b"late"), robots=rules)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError):
+        fetcher.text(server.url + "/page")
+
+    assert server.paths == ["/robots.txt"]
+
+
+def test_robots_404_permits_each_path(serve):
+    server = serve(Reply(body=b"a"), Reply(body=b"b"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/private/a") == "a"
+    assert fetcher.text(server.url + "/b") == "b"
+
+    assert server.paths == ["/robots.txt", "/private/a", "/b"]
+
+
+def test_robots_503_stops(serve):
+    server = serve(Reply(body=b"late"), robots=Reply(status=503))
+    fetcher, sleeps = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/page")
+
+    assert "HTTP 503" in raised.value.reason
+    assert server.paths == ["/robots.txt"]
+    assert sleeps == []
+
+
+def test_robots_with_no_connection_stops(closed_port_url):
+    fetcher, sleeps = quiet_fetcher(timeout=2.0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(closed_port_url + "/page")
+
+    assert "the connection failed" in raised.value.reason
+    assert sleeps == []
+
+
+def test_crawl_delay_raises_the_interval(serve):
+    rules = robots("User-agent: *\nCrawl-delay: 2\n")
+    server = serve(Reply(body=b"a"), Reply(body=b"b"), robots=rules)
+    fetcher, sleeps = quiet_fetcher(delay=0)
+
+    fetcher.text(server.url + "/a")
+    fetcher.text(server.url + "/b")
+
+    assert sleeps == [2.0, 2.0]
+
+
+def test_the_standard_parser_matches_a_star_in_a_path(serve):
+    rules = robots("User-agent: *\nDisallow: /*/chapter-\n")
+    server = serve(Reply(body=b"open"), robots=rules)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError):
+        fetcher.text(server.url + "/the-lantern-archivist/chapter-1.html")
+    assert fetcher.text(server.url + "/the-lantern-archivist.html") == "open"
+
+    assert server.paths == ["/robots.txt", "/the-lantern-archivist.html"]
+
+
+def test_a_challenge_page_gets_one_request(serve):
+    page = Reply(
+        status=503, body=CHALLENGE_PAGE.encode(), headers={"Content-Type": "text/html"}
+    )
+    server = serve(page, page, page, page)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(BotCheckError):
+        fetcher.text(server.url + "/5")
+
+    assert server.paths == ["/robots.txt", "/5"]
+
+
+def test_a_login_redirect_stops_with_no_second_try(serve):
+    server = serve(
+        Reply(status=302, headers={"Location": "/auth/login"}),
+        Reply(body=b"<form>Log in</form>"),
+        Reply(body=b"late"),
+    )
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(LoginWallError):
+        fetcher.text(server.url + "/5")
+
+    assert server.paths == ["/robots.txt", "/5", "/auth/login"]
