@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import select
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -119,6 +120,8 @@ def test_each_request_is_one_line_in_the_log(tmp_path):
     )
     try:
         assert site.stdout is not None
+        started, _, _ = select.select([site.stdout], [], [], 10)
+        assert started, "the site printed nothing in 10 seconds"
         line = site.stdout.readline()
         assert re.fullmatch(r"listening on http://127\.0\.0\.1:\d+\n", line)
         url = line.split()[-1]
