@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Callable, Mapping
@@ -19,6 +20,7 @@ MIN_DELAY = 0.5
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _CHALLENGE_MARKERS = ("<title>just a moment...</title>", "/cdn-cgi/challenge-platform/")
 _LOGIN_PATH = re.compile(r"/(?:login|auth)(?![a-z])", re.IGNORECASE)
+_FRACTION = re.compile(r"\s*(\d*\.\d+|\d+\.)\s*")
 _LOST = (
     requests.Timeout,
     requests.ConnectionError,
@@ -210,7 +212,8 @@ class Fetcher:
             raise RobotsError(url, f"could not be read: {_describe(error)}") from error
         if response.status_code >= 500:
             raise RobotsError(url, f"could not be read: HTTP {response.status_code}")
-        host.robots.parse(response.text.splitlines() if response.ok else [])
+        lines = response.text.splitlines() if response.ok else []
+        host.robots.parse([_whole_crawl_delay(line) for line in lines])
         floor = 0.0 if hostname in _LOCAL_HOSTS else MIN_DELAY
         crawl_delay = float(host.robots.crawl_delay(AGENT) or 0)
         host.interval = max(self._delay, floor, crawl_delay)
@@ -230,6 +233,15 @@ class _Host:
     robots: RobotFileParser
     interval: float
     last_start: float | None = None
+
+
+def _whole_crawl_delay(line: str) -> str:
+    # RobotFileParser ignores a Crawl-delay with a fraction, so round it up first.
+    field, _, value = line.partition("#")[0].partition(":")
+    number = _FRACTION.fullmatch(value)
+    if field.strip().lower() != "crawl-delay" or number is None:
+        return line
+    return f"Crawl-delay: {math.ceil(float(number[1]))}"
 
 
 def _describe(error: requests.RequestException) -> str:

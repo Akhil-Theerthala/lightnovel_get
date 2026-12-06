@@ -500,6 +500,32 @@ def test_crawl_delay_raises_the_interval(serve):
     assert sleeps == [2.0, 2.0]
 
 
+@pytest.mark.parametrize(
+    ("rules", "interval"),
+    [
+        ("User-agent: *\nCrawl-delay: 2.5\n", 3.0),
+        ("User-agent: *\ncrawl-delay : .25 # a comment\n", 1.0),
+        (
+            (
+                "User-agent: other\nCrawl-delay: 9.5\n\n"
+                "User-agent: lightnovel-get\nCrawl-delay: 1.5\n"
+            ),
+            2.0,
+        ),
+    ],
+)
+def test_a_crawl_delay_with_a_fraction_counts_as_the_next_whole_second(
+    serve, rules, interval
+):
+    server = serve(Reply(body=b"a"), Reply(body=b"b"), robots=robots(rules))
+    fetcher, sleeps = quiet_fetcher(delay=0)
+
+    fetcher.text(server.url + "/a")
+    fetcher.text(server.url + "/b")
+
+    assert sleeps == [interval, interval]
+
+
 def test_the_standard_parser_matches_a_star_in_a_path(serve):
     rules = robots("User-agent: *\nDisallow: /*/chapter-\n")
     server = serve(Reply(body=b"open"), robots=rules)
