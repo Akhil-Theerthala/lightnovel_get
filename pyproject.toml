@@ -35,7 +35,6 @@ testpaths = ["tests"]
 markers = ["epubcheck: runs the epubcheck program on a written book"]
 
 [tool.ruff]
-# The code blocks in the plan are signatures with aligned notes, not code to format.
 extend-exclude = ["docs"]
 
 [tool.mypy]

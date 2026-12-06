@@ -19,10 +19,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def serve() -> Iterator[Callable[..., FixtureServer]]:
-    """Start a 127.0.0.1 server that answers with the given replies in order.
-
-    A request for /robots.txt gets the robots reply and takes no reply from the queue.
-    """
     servers: list[FixtureServer] = []
 
     def start(*replies: Reply, robots: Reply = NOT_FOUND) -> FixtureServer:

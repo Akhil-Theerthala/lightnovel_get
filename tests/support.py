@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import TypedDict
 
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
@@ -28,14 +29,14 @@ class Reply:
     headers: dict[str, str] = field(default_factory=dict)
 
 
+class LogLine(TypedDict):
+    n: int
+    path: str
+    status: int
+    t: float
+
+
 class FixtureServer:
-    """A 127.0.0.1 server that answers each GET with respond(path).
-
-    Each request is recorded in paths and user_agents and, with a log file, as
-    one JSON line with the keys n, path, status and t. The value t is the
-    arrival time in seconds after the server started.
-    """
-
     def __init__(
         self,
         respond: Callable[[str], Reply],
@@ -76,12 +77,9 @@ class FixtureServer:
         self.paths.append(path)
         self.user_agents.append(user_agent)
         if self._log is not None:
-            line = {
-                "n": len(self.paths),
-                "path": path,
-                "status": reply.status,
-                "t": round(arrived, 6),
-            }
+            line = LogLine(
+                n=len(self.paths), path=path, status=reply.status, t=round(arrived, 6)
+            )
             self._log.write(json.dumps(line) + "\n")
             self._log.flush()
 

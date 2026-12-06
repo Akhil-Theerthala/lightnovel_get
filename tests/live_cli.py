@@ -1,7 +1,4 @@
-"""Run the lightnovel-get command with its Novelfull source on a local site.
-
-Run: uv run python tests/live_cli.py --site http://127.0.0.1:PORT -- ARGUMENTS
-"""
+"""Run the lightnovel-get command with its Novelfull source on a local site."""
 
 from __future__ import annotations
 

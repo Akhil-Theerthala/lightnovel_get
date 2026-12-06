@@ -1,7 +1,4 @@
-"""A local Novelfull site with invented pages, a request log and planned faults.
-
-Run: uv run python tests/fixture_site.py --port 0 --chapters 120 --log requests.jsonl
-"""
+"""A local Novelfull site with invented pages, a request log and planned faults."""
 
 from __future__ import annotations
 
