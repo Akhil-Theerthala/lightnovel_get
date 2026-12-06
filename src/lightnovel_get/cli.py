@@ -26,6 +26,7 @@ from rich.text import Text
 from lightnovel_get import __version__
 from lightnovel_get.epub import Book, BookChapter, cover_from_bytes, write_epub
 from lightnovel_get.fetch import (
+    BlockedError,
     BotCheckError,
     Fetcher,
     FetchError,
@@ -139,8 +140,15 @@ def _run(
             _say(out, "Nothing was saved.")
             return 1
 
-    cover = _download_cover(fetcher, novel.cover_url, err) if novel.cover_url else None
-    done, stop = _download(source, novel, numbers, out)
+    blocked: BlockedError | None = None
+    try:
+        cover = _download_cover(fetcher, novel, err)
+    except (BotCheckError, LoginWallError) as error:
+        cover, blocked = None, error
+    if blocked is None:
+        done, stop = _download(source, novel, numbers, out)
+    else:
+        done, stop = [], blocked
 
     saved = [chapter.ref.number for chapter in done]
     remaining = numbers[len(saved) :]
@@ -164,11 +172,8 @@ def _run(
         )
     else:
         exit_code = 1
-        _say(
-            err,
-            f"Chapter {remaining[0]} stopped the run. {_explain(stop)}",
-            style="red",
-        )
+        subject = "The cover" if blocked else f"Chapter {remaining[0]}"
+        _say(err, f"{subject} stopped the run. {_explain(stop)}", style="red")
     if done:
         _say(out, _summary(target, len(done)))
     else:
@@ -296,9 +301,21 @@ def _file_stem(title: str) -> str:
     return _ILLEGAL_IN_FILE_NAMES.sub("", title).strip(" .") or "novel"
 
 
-def _download_cover(fetcher: Fetcher, url: str, err: Console) -> Cover | None:
+def _download_cover(fetcher: Fetcher, novel: Novel, err: Console) -> Cover | None:
+    url = novel.cover_url
+    if not url:
+        return None
     try:
         cover = cover_from_bytes(fetcher.content(url))
+    except (BotCheckError, LoginWallError) as error:
+        if _host(error.url) == _host(novel.url):
+            raise
+        reason = _explain(error)
+    except RobotsError as error:
+        reason = (
+            f"The cover address is {error.url}. "
+            f"The robots.txt file of {urlsplit(error.url).hostname} {error.reason}."
+        )
     except FetchError as error:
         reason = _explain(error)
     else:
@@ -307,6 +324,11 @@ def _download_cover(fetcher: Fetcher, url: str, err: Console) -> Cover | None:
         reason = f"The file {url} is not a JPEG, PNG, GIF or WebP image."
     _say(err, f"Warning: the book will have no cover. {reason}", style="yellow")
     return None
+
+
+def _host(url: str) -> tuple[str, str | None, int | None]:
+    parts = urlsplit(url)
+    return parts.scheme, parts.hostname, parts.port
 
 
 def _book(novel: Novel, chapters: Sequence[Chapter], cover: Cover | None) -> Book:

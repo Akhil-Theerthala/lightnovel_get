@@ -498,6 +498,124 @@ def test_a_cover_that_is_not_an_image_gives_a_warning_and_a_book_without_cover(
     assert list(book.get_items_of_type(ebooklib.ITEM_COVER)) == []
 
 
+CHALLENGE = Reply(
+    status=403,
+    body=b"<!DOCTYPE html><title>Just a moment...</title>",
+    headers={"cf-mitigated": "challenge"},
+)
+
+
+def test_a_bot_check_for_the_cover_stops_the_run(tmp_path, serve, capsys):
+    server = serve(CHALLENGE)
+    novel = a_novel(
+        url=server.url + "/dust-and-brass", cover_url=server.url + "/covers/brass.png"
+    )
+    source = FakeSource(novel)
+
+    code = run(source, NOVEL_URL, "-c", "1-3", "-o", str(tmp_path), "--delay", "0")
+
+    assert code == 1
+    assert server.paths == ["/robots.txt", "/covers/brass.png"]
+    assert source.chapter_requests == []
+    assert epub_files(tmp_path) == []
+    message = capsys.readouterr().err
+    assert (
+        "The cover stopped the run. 127.0.0.1 returned a bot check. "
+        "This tool does not go around bot checks." in message
+    )
+    assert "Nothing was saved." in message
+    assert "--chapters 1-3" in message
+
+
+def test_a_login_page_for_the_cover_stops_the_run(tmp_path, serve, capsys):
+    server = serve(Reply(status=302, headers={"Location": "/auth/login"}))
+    novel = a_novel(
+        url=server.url + "/dust-and-brass", cover_url=server.url + "/covers/brass.png"
+    )
+    source = FakeSource(novel)
+
+    code = run(source, NOVEL_URL, "-c", "1-3", "-o", str(tmp_path), "--delay", "0")
+
+    assert code == 1
+    assert server.paths == ["/robots.txt", "/covers/brass.png"]
+    assert source.chapter_requests == []
+    assert epub_files(tmp_path) == []
+    message = capsys.readouterr().err
+    assert (
+        "The cover stopped the run. 127.0.0.1 asks for a login. "
+        "This tool does not log in." in message
+    )
+    assert "Nothing was saved." in message
+
+
+def test_a_robots_rule_for_the_cover_gives_a_book_with_no_cover(
+    tmp_path, serve, capsys
+):
+    server = serve(robots=Reply(body=b"User-agent: *\nDisallow: /covers/\n"))
+    novel = a_novel(
+        url=server.url + "/dust-and-brass", cover_url=server.url + "/covers/brass.png"
+    )
+    source = FakeSource(novel)
+
+    code = run(
+        source,
+        NOVEL_URL,
+        "-c",
+        "1-3",
+        "-o",
+        str(tmp_path / "brass.epub"),
+        "--delay",
+        "0",
+    )
+
+    assert code == 0
+    assert server.paths == ["/robots.txt"]
+    message = capsys.readouterr().err
+    assert (
+        "Warning: the book will have no cover. "
+        f"The cover address is {server.url}/covers/brass.png. "
+        "The robots.txt file of 127.0.0.1 does not permit this address." in message
+    )
+    assert "stop" not in message
+    book = epub.read_epub(str(tmp_path / "brass.epub"))
+    assert list(book.get_items_of_type(ebooklib.ITEM_COVER)) == []
+    assert len(chapter_documents(tmp_path / "brass.epub")) == 3
+
+
+def test_a_bot_check_for_a_cover_on_a_second_host_gives_a_book_with_no_cover(
+    tmp_path, serve, closed_port_url, capsys
+):
+    server = serve(CHALLENGE)
+    novel = a_novel(
+        url=closed_port_url + "/dust-and-brass",
+        cover_url=server.url + "/covers/brass.png",
+    )
+    source = FakeSource(novel)
+
+    code = run(
+        source,
+        NOVEL_URL,
+        "-c",
+        "1-3",
+        "-o",
+        str(tmp_path / "brass.epub"),
+        "--delay",
+        "0",
+    )
+
+    assert code == 0
+    assert server.paths == ["/robots.txt", "/covers/brass.png"]
+    message = capsys.readouterr().err
+    assert (
+        "Warning: the book will have no cover. 127.0.0.1 returned a bot check."
+        in message
+    )
+    assert "stop" not in message
+    book = epub.read_epub(str(tmp_path / "brass.epub"))
+    assert list(book.get_items_of_type(ebooklib.ITEM_COVER)) == []
+    assert len(chapter_documents(tmp_path / "brass.epub")) == 3
+
+
 def test_the_book_holds_the_novel_facts_and_the_chapter_text(tmp_path):
     target = tmp_path / "brass.epub"
 
