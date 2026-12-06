@@ -25,7 +25,15 @@ from rich.text import Text
 
 from lightnovel_get import __version__
 from lightnovel_get.epub import Book, BookChapter, cover_from_bytes, write_epub
-from lightnovel_get.fetch import BotCheckError, Fetcher, FetchError, NotFoundError
+from lightnovel_get.fetch import (
+    BotCheckError,
+    Fetcher,
+    FetchError,
+    LoginWallError,
+    NotFoundError,
+    RobotsError,
+    Waiting,
+)
 from lightnovel_get.model import (
     SELECTION_FORMS,
     Chapter,
@@ -45,7 +53,7 @@ from lightnovel_get.sources import (
 )
 
 PROG = "lightnovel-get"
-DEFAULT_DELAY = 0.5
+DEFAULT_DELAY = 1.0
 
 _ILLEGAL_IN_FILE_NAMES = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -96,7 +104,7 @@ def _run(
         while not name:
             name = Prompt.ask("Novel name or address", console=out).strip()
 
-    fetcher = Fetcher(delay=args.delay)
+    fetcher = Fetcher(delay=args.delay, on_wait=lambda wait: _say(out, _explain(wait)))
     try:
         source, url = _locate(name, args.source, make_sources(fetcher))
     except SourceError as error:
@@ -204,7 +212,7 @@ def _parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         type=_delay,
         default=DEFAULT_DELAY,
-        help=f"the time to wait between requests (default: {DEFAULT_DELAY})",
+        help=f"the least time between the starts of two requests (default: {DEFAULT_DELAY})",
     )
     parser.add_argument("--version", action="version", version=f"{PROG} {__version__}")
     return parser
@@ -368,11 +376,24 @@ def _continue_command(
     return shlex.join(command)
 
 
-def _explain(error: FetchError | SourceError) -> str:
+def _explain(error: FetchError | SourceError | Waiting) -> str:
+    if isinstance(error, Waiting):
+        seconds = "1 second" if error.seconds == 1 else f"{error.seconds:g} seconds"
+        return f"{urlsplit(error.url).hostname} asks for a wait of {seconds}."
     if isinstance(error, BotCheckError):
         return (
-            f"{urlsplit(error.url).hostname} returned a Cloudflare bot check. "
+            f"{urlsplit(error.url).hostname} returned a bot check. "
             "This tool does not go around bot checks. Try again later."
+        )
+    if isinstance(error, LoginWallError):
+        return (
+            f"{urlsplit(error.url).hostname} asks for a login. "
+            "This tool does not log in."
+        )
+    if isinstance(error, RobotsError):
+        return (
+            f"The robots.txt file of {urlsplit(error.url).hostname} {error.reason}. "
+            "The tool stops."
         )
     if isinstance(error, NotFoundError):
         return f"The page {error.url} does not exist."

@@ -10,7 +10,13 @@ from ebooklib import epub
 from support import JPEG, Reply
 
 from lightnovel_get.cli import main
-from lightnovel_get.fetch import BotCheckError, FetchError, NotFoundError
+from lightnovel_get.fetch import (
+    BotCheckError,
+    FetchError,
+    LoginWallError,
+    NotFoundError,
+    RobotsError,
+)
 from lightnovel_get.model import Chapter, ChapterRef, Novel
 from lightnovel_get.sources import ParseError
 
@@ -328,7 +334,7 @@ def test_bot_check_on_the_novel_page_returns_1_with_the_message(
     assert code == 1
     assert epub_files(tmp_path) == []
     message = capsys.readouterr().err
-    assert "fake.test returned a Cloudflare bot check" in message
+    assert "fake.test returned a bot check" in message
     assert "does not go around bot checks" in message
     assert "Try again later" in message
 
@@ -342,9 +348,52 @@ def test_bot_check_during_the_download_saves_the_done_chapters(tmp_path, capsys)
     assert epub_files(tmp_path) == ["Dust and Brass (1-2).epub"]
     message = capsys.readouterr().err
     assert (
-        "Cloudflare bot check" in message and "does not go around bot checks" in message
+        "fake.test returned a bot check" in message
+        and "does not go around bot checks" in message
     )
     assert "--chapters 3-5" in message
+
+
+def test_login_page_stops_the_run_with_the_message(tmp_path, capsys):
+    source = FakeSource(failures={5: LoginWallError(f"{NOVEL_URL}/5", "login")})
+
+    code = run(source, NOVEL_URL, "-c", "1-12", "-o", str(tmp_path))
+
+    assert code == 1
+    assert source.chapter_requests == [1, 2, 3, 4, 5]
+    message = capsys.readouterr().err
+    assert (
+        "Chapter 5 stopped the run. fake.test asks for a login. "
+        "This tool does not log in." in message
+    )
+
+
+def test_robots_rule_stops_the_run_with_the_message(tmp_path, capsys):
+    error = RobotsError(f"{NOVEL_URL}/1", "does not permit this address")
+    source = FakeSource(failures={1: error})
+
+    code = run(source, NOVEL_URL, "-c", "1-6", "-o", str(tmp_path))
+
+    assert code == 1
+    assert epub_files(tmp_path) == []
+    assert (
+        "The robots.txt file of fake.test does not permit this address. "
+        "The tool stops." in capsys.readouterr().err
+    )
+
+
+def test_a_wait_that_the_site_asks_for_is_shown(tmp_path, serve, capsys):
+    server = serve(
+        Reply(status=429, headers={"Retry-After": "0"}),
+        Reply(body=PNG, headers={"Content-Type": "image/png"}),
+    )
+    source = FakeSource(a_novel(cover_url=server.url + "/covers/brass.png"))
+
+    code = run(source, NOVEL_URL, "-c", "1", "-o", str(tmp_path), "--delay", "0")
+
+    assert code == 0
+    assert server.paths == ["/robots.txt", "/covers/brass.png", "/covers/brass.png"]
+    assert "127.0.0.1 asks for a wait of 0 seconds." in capsys.readouterr().out
 
 
 def test_novel_that_does_not_exist_returns_1(tmp_path, capsys, monkeypatch):

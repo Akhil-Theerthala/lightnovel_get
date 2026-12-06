@@ -6,7 +6,7 @@ Novelfull is the only source now. Download only the novels that you have the rig
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/) and Python 3.13 or later.
+You need [uv](https://docs.astral.sh/uv/) and Python 3.13.14 or later.
 
 To install the command from a clone of this repository, run this command:
 
@@ -50,7 +50,7 @@ When the input is not a terminal, the tool asks no questions. A missing `--chapt
 | `-c`, `--chapters SPEC` | The chapters to download. | `all` |
 | `-o`, `--output PATH` | A directory, or a file path that ends in `.epub`. | The current directory |
 | `--source NAME` | The site to use for a novel name. | `novelfull` |
-| `--delay SECONDS` | The time to wait between requests. | `0.5` |
+| `--delay SECONDS` | The least time from the start of one request to the start of the next. For a site that is not on your computer, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. | `1.0` |
 | `--version` | Print the version. | |
 
 The default file name is `<Title>.epub` for the full novel and `<Title> (<chapters>).epub` for a part.
@@ -81,9 +81,22 @@ To continue with the remaining chapters, run this command:
 lightnovel-get https://novelfull.com/martial-world.html --chapters '37-40, 60, 100-2276'
 ```
 
-The tool retries a timeout, a failed connection, HTTP 429, and HTTP 5xx three times.
+The tool tries a timeout, a failed connection, HTTP 429, and HTTP 5xx three more times. Before each new try, it waits 1, 2, and then 4 seconds. When an HTTP 429 or 503 answer gives a wait in its `Retry-After` header, the tool waits that time. After an HTTP 429 or 5xx answer, the tool shows the wait:
 
-If the site returns a Cloudflare bot check, the tool reports the bot check and stops. The tool does not go around bot checks.
+```text
+novelfull.com asks for a wait of 30 seconds.
+```
+
+A wait of more than 120 seconds stops the download.
+
+Before the first request to a site, the tool reads the robots.txt file of the site. The tool stops at once, with no second try, when it finds one of these:
+
+| The tool finds | The message |
+|---|---|
+| A bot check, by the `cf-mitigated` header or by a challenge page | `novelfull.com returned a bot check. This tool does not go around bot checks. Try again later.` |
+| A redirect to a login page | `novelfull.com asks for a login. This tool does not log in.` |
+| A robots.txt rule for the address | `The robots.txt file of novelfull.com does not permit this address. The tool stops.` |
+| A robots.txt file that the site cannot send (HTTP 5xx or no connection) | `The robots.txt file of novelfull.com could not be read: HTTP 503. The tool stops.` |
 
 | Exit code | Meaning |
 |---|---|
