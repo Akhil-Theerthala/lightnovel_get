@@ -23,6 +23,7 @@ _LOGIN_PATH = re.compile(r"/(?:login|auth)(?![a-z])", re.IGNORECASE)
 _FRACTION = re.compile(r"\s*(\d*\.\d+|\d+\.)\s*")
 _MAX_REDIRECTS = 5
 _TOO_MANY_REDIRECTS = f"the site sent more than {_MAX_REDIRECTS} redirects"
+_UNREADABLE_LOCATION = "the site sent a redirect with a Location that is not an address"
 _LOST = (
     requests.Timeout,
     requests.ConnectionError,
@@ -147,7 +148,7 @@ class Fetcher:
         self._clock = clock
         self._max_wait = max_wait
         self._on_wait = on_wait
-        self._session = requests.Session()
+        self._session = _Session()
         self._session.headers["User-Agent"] = f"{AGENT}/{__version__}"
         self._paces: dict[str, _Pace] = {}
         self._rules: dict[str, RobotFileParser] = {}
@@ -218,10 +219,12 @@ class Fetcher:
         for hop in range(_MAX_REDIRECTS + 1):
             try:
                 response = self._send(address)
+                decision = _classify(response, address)
             except requests.RequestException as error:
                 reason = f"could not be read: {_describe(error)}"
                 raise RobotsError(url, reason) from error
-            decision = _classify(response, address)
+            except FetchError as error:
+                raise RobotsError(url, f"could not be read: {error.reason}") from error
             if isinstance(decision, BlockedError):
                 raise decision
             target = _redirect(response, address)
@@ -256,6 +259,13 @@ class Fetcher:
         return self._session.get(url, timeout=self._timeout, allow_redirects=False)
 
 
+class _Session(requests.Session):
+    # Session.send resolves the Location even with allow_redirects=False, and a Location
+    # that is not an address then raises out of get. _redirect alone reads it.
+    def get_redirect_target(self, resp: requests.Response) -> str | None:
+        return None
+
+
 @dataclass
 class _Pace:
     interval: float
@@ -270,9 +280,12 @@ def _origin(url: str) -> str:
 def _redirect(response: requests.Response, url: str) -> str | None:
     if not response.is_redirect:
         return None
-    # http.client reads header bytes as Latin-1, and sites send a UTF-8 Location.
-    location = response.headers["Location"].encode("latin-1").decode("utf-8")
-    return urljoin(url, location)
+    try:
+        # http.client reads header bytes as Latin-1, and sites send a UTF-8 Location.
+        location = response.headers["Location"].encode("latin-1").decode("utf-8")
+        return urljoin(url, location)
+    except ValueError as error:
+        raise FetchError(url, _UNREADABLE_LOCATION) from error
 
 
 def _classify(response: requests.Response, url: str) -> FetchError | Retry | None:

@@ -616,6 +616,52 @@ def test_a_redirect_to_a_utf8_path_is_followed(serve):
     assert server.paths == ["/robots.txt", "/a", "/caf%C3%A9"]
 
 
+UNREADABLE_LOCATION = "the site sent a redirect with a Location that is not an address"
+
+
+def test_a_redirect_with_an_address_that_is_not_utf8_stops_with_a_fetch_error(serve):
+    server = serve(moved("/caf\xe9"), Reply(body=b"late"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(server.url + "/a")
+
+    assert not isinstance(raised.value, BlockedError)
+    assert raised.value.url == server.url + "/a"
+    assert raised.value.reason == UNREADABLE_LOCATION
+    assert server.paths == ["/robots.txt", "/a"]
+
+
+def test_a_redirect_with_an_address_that_cannot_be_resolved_stops_with_a_fetch_error(
+    serve,
+):
+    server = serve(moved("http://[::1"), Reply(body=b"late"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.content(server.url + "/a")
+
+    assert not isinstance(raised.value, BlockedError)
+    assert raised.value.url == server.url + "/a"
+    assert raised.value.reason == UNREADABLE_LOCATION
+    assert server.paths == ["/robots.txt", "/a"]
+
+
+@pytest.mark.parametrize("location", ["/caf\xe9", "http://[::1"])
+def test_a_robots_txt_redirect_with_an_address_that_cannot_be_read_stops(
+    serve, location
+):
+    server = serve(Reply(body=b"late"), robots=moved(location))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/page")
+
+    assert raised.value.url == server.url + "/page"
+    assert raised.value.reason == f"could not be read: {UNREADABLE_LOCATION}"
+    assert server.paths == ["/robots.txt"]
+
+
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 def test_each_redirect_status_is_followed(serve, status):
     server = serve(moved("/b", status), Reply(body=b"b"))
