@@ -442,6 +442,31 @@ def test_a_cover_that_is_not_an_image_gives_a_warning_and_a_book_without_cover(
     assert list(book.get_items_of_type(ebooklib.ITEM_COVER)) == []
 
 
+def test_the_book_holds_the_novel_facts_and_the_chapter_text(tmp_path):
+    target = tmp_path / "brass.epub"
+
+    code = run(FakeSource(), NOVEL_URL, "-c", "2-3", "-o", str(target))
+
+    assert code == 0
+    book = epub.read_epub(str(target))
+    novel = a_novel()
+    assert [
+        [value for value, _ in book.get_metadata("DC", name)]
+        for name in ("identifier", "title", "creator", "subject", "description")
+    ] == [
+        [novel.url],
+        [novel.title],
+        list(novel.authors),
+        list(novel.genres),
+        [novel.description],
+    ]
+    title_page = book.get_item_with_href("title.xhtml").get_body_content().decode()
+    assert "Status: Ongoing" in title_page
+    third = book.get_item_with_href("chapter-00003.xhtml").get_body_content().decode()
+    assert "<h1>Chapter 3: Gear 3</h1>" in third
+    assert "<p>The clock struck 3.</p>" in third
+
+
 def test_terminal_prompts_for_the_novel_and_the_chapters(
     tmp_path, capsys, monkeypatch, type_answers
 ):

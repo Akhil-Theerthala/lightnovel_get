@@ -180,11 +180,14 @@ def test_the_book_and_then_its_folder_are_synced_around_the_replace(
 ):
     path = tmp_path / "book.epub"
     events: list[str] = []
+    synced_sizes: list[int] = []
     fsync, replace_file = os.fsync, os.replace
 
     def record_fsync(fd: int) -> None:
         kind = "folder" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file"
         events.append(f"fsync {kind}")
+        if kind == "file":
+            synced_sizes.append(os.fstat(fd).st_size)
         fsync(fd)
 
     def record_replace(source: str | Path, target: str | Path) -> None:
@@ -201,6 +204,7 @@ def test_the_book_and_then_its_folder_are_synced_around_the_replace(
         "replace .book.epub.part with book.epub",
         "fsync folder",
     ]
+    assert synced_sizes == [path.stat().st_size]
 
 
 def test_each_entry_except_mimetype_is_deflated(tmp_path: Path):
@@ -259,7 +263,9 @@ def test_the_spine_starts_with_title_and_nav_with_and_without_a_cover(
         (JPEG, "image/jpeg", "cover.jpg"),
         (PNG, "image/png", "cover.png"),
         (GIF, "image/gif", "cover.gif"),
+        (b"GIF87a" + GIF[6:], "image/gif", "cover.gif"),
         (WEBP, "image/webp", "cover.webp"),
+        (b"RIFF\n\x00\x00\x00" + WEBP[8:], "image/webp", "cover.webp"),
     ],
 )
 def test_cover_media_type_comes_from_the_bytes(
@@ -279,6 +285,7 @@ def test_cover_media_type_comes_from_the_bytes(
         b"<!DOCTYPE html><title>Not found</title>",
         b"RIFF\x0c\x00\x00\x00WAVEfmt ",
         PNG[1:],
+        b"x" + PNG,
     ],
 )
 def test_a_cover_that_is_not_an_image_is_refused(data: bytes):
