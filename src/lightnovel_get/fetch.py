@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlparse, urlsplit, urlunparse
 from urllib.robotparser import RobotFileParser
 
 import requests
@@ -326,7 +326,8 @@ def _form_that_requests_sends(url: str) -> str:
     for _ in range(_PREPARATIONS):
         prepared = requests.PreparedRequest()
         prepared.prepare_url(text, None)
-        sent = (prepared.url or "").partition("#")[0]
+        # Through an http proxy, requests sends the address after urlparse and urlunparse.
+        sent = urlunparse(urlparse(prepared.url or "")._replace(fragment=""))
         if sent == text:
             return text
         text = sent

@@ -1327,6 +1327,8 @@ PATH_FORMS = [
     "/x#f#g",
     "/[x]",
     "/x;p",
+    "/x;",
+    "/x;?q=1",
     "/%23x",
     "/x?%23",
     "/caf\xe9",
@@ -1486,3 +1488,29 @@ def test_the_tool_sends_its_requests_through_the_proxy_of_the_environment(
 
     assert proxy.paths == [site + "/robots.txt", site + "/a"]
     assert set(novel_test) == {"127.0.0.1"}
+
+
+@pytest.mark.parametrize(
+    "path", ["/x;", "/x;?q=1", "/x;p", "/a/%2e%2e/b", "/x#f", "//x"]
+)
+def test_a_request_through_a_proxy_has_the_text_that_the_tool_checked(
+    serve, novel_test, monkeypatch, path
+):
+    proxy = serve(Reply(status=404), Reply(body=b"open"))
+    monkeypatch.setenv("http_proxy", proxy.url)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    checked: list[str] = []
+    can_fetch = RobotFileParser.can_fetch
+
+    def check(self, agent, url):
+        checked.append(url)
+        return can_fetch(self, agent, url)
+
+    monkeypatch.setattr(RobotFileParser, "can_fetch", check)
+    site = f"http://novel.test:{port_of(proxy)}"
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(site + path) == "open"
+
+    assert proxy.paths == [site + "/robots.txt", *checked]
