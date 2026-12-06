@@ -1,0 +1,2070 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lightnovel-get: design and build plan</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+:root {
+  --paper: #f5f5f5;
+  --card: #ffffff;
+  --ink: #2d3142;
+  --muted: #4f5d75;
+  --soft: #5a6580;
+  --rule: rgba(45, 49, 66, 0.12);
+  --rule-strong: rgba(45, 49, 66, 0.24);
+  --rule-solid: #bfc0c0;
+  --accent: #bf4520;
+  --accent-tint: rgba(191, 69, 32, 0.08);
+  --link: #2e5aa8;
+  --term-paper: #141414;
+  --term-bar: #1b1b1b;
+  --term-border: #2b2b2b;
+  --term-ink: #f5f5f5;
+  --term-muted: #a6a6a6;
+  --term-soft: #5c5c5c;
+  --term-accent: #ff5a36;
+  --sans: 'Geist', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --serif: 'Instrument Serif', 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+  --mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 17px;
+  line-height: 1.6;
+  -webkit-text-size-adjust: 100%;
+}
+a { color: var(--link); }
+a:focus-visible, button:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+code, kbd {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: rgba(45, 49, 66, 0.06);
+  border-radius: 4px;
+  padding: 1px 5px;
+  overflow-wrap: anywhere;
+}
+
+/* Layout */
+.shell { display: grid; grid-template-columns: 288px minmax(0, 1fr); min-height: 100vh; }
+.rail {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  height: 100vh;
+  overflow-y: auto;
+  padding: 28px 20px 24px;
+  border-right: 1px solid var(--rule);
+}
+.main { min-width: 0; padding: 40px clamp(16px, 4vw, 56px) 96px; }
+.step { max-width: 1080px; margin: 0 auto 72px; }
+
+/* Rail */
+.rail .eyebrow { margin: 0 0 8px; }
+.rail h1 { font-family: var(--serif); font-weight: 400; font-size: 1.55rem; line-height: 1.12; letter-spacing: -0.01em; margin: 0 0 10px; }
+.rail .lede { font-size: 0.86rem; color: var(--muted); margin: 0 0 14px; line-height: 1.45; }
+.progress { height: 4px; background: var(--rule); border-radius: 2px; overflow: hidden; }
+.progress span { display: block; height: 100%; width: 0; background: var(--ink); transition: width 0.2s ease; }
+.progress-label { font-family: var(--mono); font-size: 0.7rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin: 8px 0 0; }
+.map-wrap > summary { display: none; }
+.map { list-style: none; margin: 16px 0; padding: 0; counter-reset: step; }
+.map li { counter-increment: step; }
+.map a {
+  display: grid;
+  grid-template-columns: 22px 1fr;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 0.9rem;
+  line-height: 1.3;
+}
+.map a::before { content: counter(step); font-family: var(--mono); font-size: 0.72rem; color: var(--soft); padding-top: 2px; }
+.map a.is-seen::before { content: "\2713"; color: var(--ink); font-weight: 600; }
+.map a:hover { background: rgba(45, 49, 66, 0.05); }
+.map a[aria-current] { background: var(--card); box-shadow: inset 0 0 0 1px var(--rule-strong); font-weight: 600; }
+.show-all {
+  font: inherit;
+  font-size: 0.82rem;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--rule-strong);
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+html:not(.js) .show-all, html:not(.js) .progress, html:not(.js) .progress-label { display: none; }
+
+/* Steps */
+.js:not(.all) .step { display: none; }
+.js:not(.all) .step.is-current { display: block; }
+.all .step { padding-bottom: 40px; border-bottom: 1px solid var(--rule); }
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 10px;
+}
+.step h2 {
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: clamp(1.75rem, 1.6vw + 1.2rem, 2.5rem);
+  line-height: 1.12;
+  letter-spacing: -0.012em;
+  margin: 0 0 18px;
+  max-width: 24ch;
+}
+.step h2:focus { outline: none; }
+.step h3 { font-size: 1.02rem; font-weight: 600; margin: 28px 0 8px; }
+.step p, .step ul, .step ol { max-width: 68ch; margin: 0 0 14px; }
+.step li { margin-bottom: 6px; }
+.step .lead { font-size: 1.1rem; color: var(--ink); }
+
+/* Content blocks */
+.today, .answer, .call, .check {
+  max-width: 76ch;
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 14px 18px;
+  margin: 18px 0;
+}
+.today > :last-child, .answer > :last-child, .call > :last-child, .check > :last-child { margin-bottom: 0; }
+.today { border-left: 3px solid var(--muted); }
+.answer { border-left: 3px solid var(--ink); }
+.call { border-color: rgba(191, 69, 32, 0.45); background: var(--accent-tint); }
+.check { border-style: dashed; border-color: var(--rule-strong); background: transparent; }
+.block-label {
+  display: block;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.call .block-label { color: var(--accent); }
+.tag {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--ink);
+  color: var(--ink);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.tag.exists { background: rgba(45, 49, 66, 0.06); }
+.tag.now { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); }
+.tag.later { border-style: dashed; border-color: var(--muted); color: var(--muted); }
+.tag.never { border-color: var(--rule-solid); color: var(--soft); text-decoration: line-through; }
+.pattern-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 22px 0 6px; }
+.pattern-line .name { font-family: var(--serif); font-size: 1.45rem; line-height: 1.1; }
+
+/* Figures */
+figure { margin: 26px 0; }
+figcaption { font-size: 0.88rem; color: var(--muted); margin-top: 10px; max-width: 72ch; }
+.diagram-container { width: 100%; overflow-x: auto; }
+.diagram-container svg { display: block; width: 100%; height: auto; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; margin: 18px 0; }
+table { border-collapse: collapse; width: 100%; min-width: 640px; background: var(--card); border: 1px solid var(--rule); font-size: 0.9rem; line-height: 1.45; }
+th, td { padding: 10px 12px; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+thead th { font-family: var(--mono); font-size: 0.68rem; font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); background: rgba(45, 49, 66, 0.03); }
+tbody th { font-weight: 600; }
+td.use { box-shadow: inset 3px 0 0 var(--ink); }
+td.use strong { color: var(--ink); }
+td.avoid, td.avoid strong { color: var(--soft); }
+
+/* Terminal transcripts */
+.terms { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin: 22px 0; }
+.terms > div { min-width: 0; }
+.terms.one { grid-template-columns: minmax(0, 1fr); max-width: 76ch; }
+.term-label { font-family: var(--mono); font-size: 0.68rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+.term { background: var(--term-paper); border: 1px solid var(--term-border); border-radius: 8px; overflow: hidden; }
+.term-bar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: var(--term-bar); border-bottom: 1px solid var(--term-border); }
+.term-bar i { width: 9px; height: 9px; border-radius: 50%; background: var(--term-soft); }
+.term-bar i:first-child { background: var(--term-accent); }
+.term-bar span { margin-left: 8px; font-family: var(--mono); font-size: 0.68rem; color: var(--term-muted); }
+.term pre {
+  margin: 0;
+  padding: 14px 16px 16px;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  line-height: 1.55;
+  color: var(--term-muted);
+  white-space: pre;
+  overflow-x: auto;
+}
+.term pre b { color: var(--term-ink); font-weight: 500; }
+.term pre .p { color: var(--term-accent); }
+.term pre .hl { color: var(--term-ink); background: rgba(255, 90, 54, 0.18); border-radius: 2px; }
+
+/* Step navigation */
+.step-nav { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--rule); }
+.btn { font: inherit; font-weight: 600; border: 1px solid var(--ink); background: var(--card); color: var(--ink); border-radius: 6px; padding: 10px 20px; cursor: pointer; }
+.btn.primary { background: var(--ink); color: var(--paper); }
+.btn[disabled] { visibility: hidden; }
+html:not(.js) .step-nav, .all .step-nav { display: none; }
+
+/* Narrow screens */
+@media (max-width: 1000px) {
+  .shell { display: block; }
+  .rail { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--rule); padding: 20px 16px 14px; }
+  .map-wrap > summary { display: list-item; cursor: pointer; font-size: 0.86rem; color: var(--muted); margin-top: 12px; }
+  .rail .lede { display: none; }
+  .main { padding-top: 28px; }
+}
+@media print {
+  .shell { display: block; }
+  .rail, .step-nav { display: none !important; }
+  .step { display: block !important; break-inside: avoid-page; }
+  .diagram-container { overflow-x: visible; }
+  .diagram-container svg { min-width: 0 !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress span { transition: none; }
+}
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail">
+    <p class="eyebrow">lightnovel-get</p>
+    <h1>Design and build plan</h1>
+    <p class="lede">12 steps, about 40 minutes at an easy pace. One step is on the screen at a time.</p>
+    <div class="progress" aria-hidden="true"><span></span></div>
+    <p class="progress-label" aria-live="polite"></p>
+    <details class="map-wrap" open>
+      <summary>Map of the steps</summary>
+      <nav aria-label="Steps">
+        <ol class="map">
+          <li><a href="#step-1">Today: where one run stops you</a></li>
+          <li><a href="#step-2">Which sites the tool can read</a></li>
+          <li><a href="#step-3">Scrapy, Selenium, or neither</a></li>
+          <li><a href="#step-4">The target in one picture</a></li>
+          <li><a href="#step-5">Each site is one class</a></li>
+          <li><a href="#step-6">A chapter has a key</a></li>
+          <li><a href="#step-7">Each chapter goes to disk at once</a></li>
+          <li><a href="#step-8">Fetch with manners</a></li>
+          <li><a href="#step-9">One run, start to end</a></li>
+          <li><a href="#step-10">The book is planned, then written</a></li>
+          <li><a href="#step-11">The build order</a></li>
+          <li><a href="#step-12">Summary and your calls</a></li>
+        </ol>
+      </nav>
+    </details>
+    <button class="show-all" type="button">Show all steps on one page</button>
+  </aside>
+  <main class="main">
+    <section class="step" id="step-1">
+      <p class="eyebrow">Step 1 of 12 · about 3 min</p>
+      <h2>Today, one run can stop you in three places</h2>
+<p class="lead">You want to read "The Lantern Archivist" on your reader. You type its name, and you wait. This page follows that one run from the name to the book, and it shows what must change at each point.</p>
+
+      <div class="today">
+        <span class="block-label">Today, in your code</span>
+        <p><strong>1. The name must be exact.</strong> <code>sources/novelfull.py:52-54</code> makes an address from the name and sends no request. One wrong letter gives "does not exist" (<code>cli.py:108-115</code>).</p>
+        <p><strong>2. A stop leaves parts.</strong> A failed chapter or Ctrl-C writes a file with a range in its name and prints a command to copy (<code>cli.py:135-170</code>). No run joins the parts.</p>
+        <p><strong>3. No byte is on disk before the end.</strong> The chapters stay in a list in memory (<code>cli.py:308-326</code>). A closed terminal window, or an error that the code does not expect, loses each one. For 2,276 chapters that is about 40 minutes of work (calculated from the delay and a response time of 0.5 seconds).</p>
+      </div>
+
+      <figure>
+        <div class="terms">
+          <div>
+            <p class="term-label">Today</p>
+            <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>one wrong letter</span></div><pre><span class="p">$</span> <b>lightnovel-get "lantern archivst"</b>
+The page https://novelfull.com/lantern-archivst.html
+does not exist.
+Make sure that the novel name is correct, or give
+the novel address.</pre></div>
+          </div>
+          <div>
+            <p class="term-label">After</p>
+            <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>one wrong letter</span></div><pre><span class="p">$</span> <b>lightnovel-get lantern archivst</b>
+Novelfull has no title "lantern archivst".
+Results for "lantern":
+  1  <span class="hl">The Lantern Archivist</span>    Chapter 412
+  2  Lantern of the Archive   Chapter 95
+Which novel? Type a number, or press Enter for 1:</pre></div>
+          </div>
+        </div>
+        <div class="terms">
+          <div>
+            <p class="term-label">Today</p>
+            <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>a stop at chapter 37</span></div><pre>Chapter 37 stopped the run. The request for
+https://novelfull.com/... failed: HTTP 503.
+Saved The Lantern Archivist (1-36).epub
+To continue with the remaining chapters, run
+this command:
+lightnovel-get https://novelfull.com/the-lantern
+-archivist.html --chapters 37-412</pre></div>
+          </div>
+          <div>
+            <p class="term-label">After</p>
+            <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>a stop at chapter 37</span></div><pre>Chapter 37 stopped the run. The request for
+https://novelfull.com/... failed: HTTP 503.
+Saved ~/Books/The Lantern Archivist.epub
+(36 of 412 chapters, 0.3 MB)
+<span class="hl">To get the other 376 chapters, type the same
+command again.</span></pre></div>
+          </div>
+        </div>
+        <figcaption>The novel titles on this page are invented. "The Lantern Archivist" is the novel in the tests of your repository.</figcaption>
+      </figure>
+
+      <div class="answer">
+        <span class="block-label">The one rule of the plan</span>
+        <p>The same command, typed again, is always the correct next step. It continues a stopped download, and it gets new chapters.</p>
+      </div>
+
+      <p>At the end of this page you can say four things: which sites the tool can read, why the download needs neither Scrapy nor Selenium, which design pattern answers which problem in your code, and in which order agents build the change.</p>
+      <p>Press <strong>Continue</strong> for the next step. The map on this page shows where you are.</p>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back" disabled>Back</button>
+        <button class="btn primary" type="button" data-go="next">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" id="step-2">
+      <p class="eyebrow">Step 2 of 12 · about 3 min</p>
+      <h2>The site that you named next protects its chapter text</h2>
+<p class="lead">You named Fenrir Realm as the next site. On 2026-12-04 I measured 14 sites with the tool's own client. The measurement used 39 requests, one at a time, and at most 7 for one site.</p>
+
+      <div class="today">
+        <span class="block-label">Measured on Fenrir Realm</span>
+        <p>The chapter list is readable. One request gives all chapters, with a lock price for each chapter.</p>
+        <p>The chapter text is not readable. For a free chapter, the server sends a page that has no chapter text. The page shows a "Verifying access" step.</p>
+        <p>Three other download tools (WebToEpub, the LNReader plugin, QuickNovel) changed their Fenrir Realm code in October and November 2026. Each one now needs a browser in which a person passes a check.</p>
+      </div>
+
+      <div class="answer">
+        <span class="block-label">What this means</span>
+        <p>The tool does not go around a check, and it does not decode text that a site protects. Thus the tool can show you the chapters of a Fenrir Realm novel and tell you which chapters are locked. It cannot make the book.</p>
+        <p>A browser does not change this result. A browser that only renders the page gets the same check.</p>
+      </div>
+
+      <figure>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Result</th><th>Sites</th><th>What the tool's client received</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th>Readable from start to end</th>
+                <td class="use"><strong>novelfull.com</strong>, <strong>readnovelfull.com</strong>, <strong>freewebnovel.com</strong>, <strong>novelfire.net</strong>, <strong>novelhall.com</strong></td>
+                <td>The novel data, the chapter list and the chapter text, as HTML that the server sends.</td>
+              </tr>
+              <tr>
+                <th>Readable for free chapters</th>
+                <td><strong>wuxiaworld.com</strong></td>
+                <td>Data inside each page. The site has no chapter list. Each chapter names the next chapter. Locked chapters give only a preview.</td>
+              </tr>
+              <tr>
+                <th>Chapter list only</th>
+                <td><strong>fenrirealm.com</strong></td>
+                <td>The list with lock prices. No chapter text.</td>
+              </tr>
+              <tr>
+                <th>Blocked</th>
+                <td class="avoid">scribblehub.com, royalroad.com, lightnovelworld.co, skydemonorder.com</td>
+                <td class="avoid">A Cloudflare bot check (HTTP 403).</td>
+              </tr>
+              <tr>
+                <th>Blocked</th>
+                <td class="avoid">novelbin.com, ranobes.top</td>
+                <td class="avoid">HTTP 503. ranobes.top sends a challenge page that the tool does not recognise today. Step 8 corrects that.</td>
+              </tr>
+              <tr>
+                <th>Blocked</th>
+                <td class="avoid">wtr-lab.com</td>
+                <td class="avoid">A login page. Its robots.txt file also disallows chapter pages.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <figcaption>Each row is a measurement from 2026-12-04, not a promise. A site can change on any day.</figcaption>
+      </figure>
+
+      <h3>The limits that stay</h3>
+      <ul>
+        <li>The tool stops at a bot check, a CAPTCHA or a login page. It tells you which one.</li>
+        <li>The tool skips a locked or paid chapter and reports the count. It does not decode protected text.</li>
+        <li>The tool sends one request at a time, with an interval, and it obeys the robots.txt file of the site.</li>
+        <li>The tool sends its own name as the User-Agent. It does not pretend to be a browser.</li>
+      </ul>
+
+      <div class="call">
+        <span class="block-label">Your call</span>
+        <p>Which site do you want as the second source? The five sites in the first row work with plain requests. The build plan makes the parts that each second site needs, and it leaves the site itself open until you choose.</p>
+      </div>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back">Back</button>
+        <button class="btn primary" type="button" data-go="next">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" id="step-3">
+      <p class="eyebrow">Step 3 of 12 · about 4 min</p>
+      <h2>The download needs neither Scrapy nor Selenium</h2>
+<p class="lead">You asked if a module such as Scrapy is more suitable than Selenium. The two are not alternatives. Scrapy is a framework that crawls many pages. Selenium drives a browser. The download of one novel needs neither of them.</p>
+
+      <div class="today">
+        <span class="block-label">Today</span>
+        <p>The code has no Selenium. Selenium was in <code>Sites/nn_get.py</code> in 2023. That script opened the Edge browser and waited 10 seconds to read one chapter list. Commit <code>be0dc44</code> removed it.</p>
+        <p>Today <code>src/lightnovel_get/fetch.py</code> sends plain requests with the <code>requests</code> library, and that is the correct base.</p>
+      </div>
+
+      <h3>The form of the page decides the client</h3>
+      <p>Ask one question for each new site: in which form does the site deliver the text? The checks go in this order, and the first "yes" ends the search.</p>
+
+      <figure>
+        <div class="diagram-container"><svg style="min-width:880px" viewBox="0 0 880 664" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="flow-title flow-desc">
+        <title id="flow-title">Checks for a new site before a browser</title>
+        <desc id="flow-desc">Ordered checks that decide which client reads a new site: stop at a check or a lock, use a plain request when the text is in the HTML, in data inside the page or at a public data address, and use a browser only when JavaScript alone makes the text.</desc>
+        <defs>
+          <marker id="flow-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- Arrows -->
+        <line x1="260" y1="88" x2="260" y2="112" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#flow-arrow)"/>
+        <line x1="420" y1="156" x2="540" y2="156" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#flow-arrow)"/>
+        <line x1="260" y1="200" x2="260" y2="224" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#flow-arrow)"/>
+        <line x1="420" y1="268" x2="540" y2="268" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#flow-arrow)"/>
+        <line x1="260" y1="312" x2="260" y2="336" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#flow-arrow)"/>
+        <line x1="420" y1="380" x2="540" y2="380" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#flow-arrow)"/>
+        <line x1="260" y1="424" x2="260" y2="448" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#flow-arrow)"/>
+        <line x1="420" y1="492" x2="540" y2="492" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#flow-arrow)"/>
+        <path d="M260,536 V584 Q260,592 268,592 H540" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#flow-arrow)"/>
+
+        <!-- Arrow labels -->
+        <rect x="464" y="136" width="32" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="480" y="145" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">YES</text>
+        <rect x="268" y="206" width="24" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="280" y="215" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">NO</text>
+        <rect x="464" y="248" width="32" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="480" y="257" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">YES</text>
+        <rect x="268" y="318" width="24" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="280" y="327" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">NO</text>
+        <rect x="464" y="360" width="32" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="480" y="369" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">YES</text>
+        <rect x="268" y="430" width="24" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="280" y="439" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">NO</text>
+        <rect x="464" y="472" width="32" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="480" y="481" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">YES</text>
+        <rect x="268" y="554" width="24" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="280" y="563" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">NO</text>
+
+        <!-- 1. Start -->
+        <rect x="180" y="40" width="160" height="48" rx="20" fill="#f5f5f5"/>
+        <rect x="180" y="40" width="160" height="48" rx="20" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <text x="260" y="68" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">A new site</text>
+
+        <!-- 2. Decision: bot check, login, lock -->
+        <polygon points="260,112 420,156 260,200 100,156" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="260" y="152" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">A bot check, a login</text>
+        <text x="260" y="168" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">page or a lock?</text>
+
+        <!-- 4. Decision: text in the HTML -->
+        <polygon points="260,224 420,268 260,312 100,268" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="260" y="265" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Is the text in the HTML?</text>
+        <text x="260" y="280" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">the page as the server sends it</text>
+
+        <!-- 5. Decision: data inside the page -->
+        <polygon points="260,336 420,380 260,424 100,380" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="260" y="377" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Is the data inside the page?</text>
+        <text x="260" y="392" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">JSON in a script tag</text>
+
+        <!-- 6. Decision: public data address -->
+        <polygon points="260,448 420,492 260,536 100,492" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="260" y="489" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">A public data address?</text>
+        <text x="260" y="504" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">the JSON that the page loads</text>
+
+        <!-- 3. Outcome: stop -->
+        <rect x="540" y="128" width="240" height="56" rx="20" fill="#f5f5f5"/>
+        <rect x="540" y="128" width="240" height="56" rx="20" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <text x="660" y="152" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Stop and report</text>
+        <text x="660" y="168" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">no browser, no second try</text>
+
+        <!-- 7. Outcome: plain request (focal) -->
+        <rect x="540" y="208" width="240" height="328" rx="20" fill="#f5f5f5"/>
+        <rect x="540" y="208" width="240" height="328" rx="20" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <text x="660" y="370" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Plain request and a parser</text>
+        <text x="660" y="386" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">requests · BeautifulSoup · json</text>
+        <text x="660" y="402" fill="#4f5d75" font-size="9" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">all 6 readable sites end here</text>
+
+        <!-- 8. Outcome: browser -->
+        <rect x="540" y="560" width="240" height="64" rx="20" fill="#f5f5f5"/>
+        <rect x="540" y="560" width="240" height="64" rx="20" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <text x="660" y="582" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Browser, to render only</text>
+        <text x="660" y="597" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Playwright · optional extra</text>
+        <text x="660" y="611" fill="#4f5d75" font-size="9" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">no measured site ends here</text>
+      </svg></div>
+        <figcaption>The checks for a new site. All six readable sites of step 2 end at the plain request. No measured site reaches the browser. Fenrir Realm ends at the first check.</figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>How the site delivers the text</th><th>Plain request</th><th>Scrapy</th><th>Playwright</th><th>Selenium</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th>HTML that the server sends</th>
+              <td class="use"><strong>Use.</strong> One request and a parser.</td>
+              <td>Works. It installs 49 packages for the same request.</td>
+              <td class="avoid"><strong>Avoid.</strong> A browser for text that is already in the answer.</td>
+              <td class="avoid"><strong>Avoid.</strong> Same reason.</td>
+            </tr>
+            <tr>
+              <th>Data inside the HTML</th>
+              <td class="use"><strong>Use.</strong> Read the data from the script tag.</td>
+              <td>Works. No gain.</td>
+              <td class="avoid"><strong>Avoid.</strong></td>
+              <td class="avoid"><strong>Avoid.</strong></td>
+            </tr>
+            <tr>
+              <th>A public data address that the page calls</th>
+              <td class="use"><strong>Use.</strong> Call the same address.</td>
+              <td>Works. No gain.</td>
+              <td>Only to find the address while you write the adapter.</td>
+              <td class="avoid"><strong>Avoid.</strong></td>
+            </tr>
+            <tr>
+              <th>Text that only JavaScript makes, with no check</th>
+              <td class="avoid">Not possible.</td>
+              <td class="avoid">Only with a browser add-on.</td>
+              <td class="use"><strong>Use, as the last choice.</strong> Render only.</td>
+              <td>Possible. More parts and no gain.</td>
+            </tr>
+            <tr>
+              <th>Text behind a check or a lock</th>
+              <td><strong>Stop.</strong></td>
+              <td><strong>Stop.</strong></td>
+              <td><strong>Stop.</strong></td>
+              <td><strong>Stop.</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Why Scrapy does not fit the download</h3>
+      <ul>
+        <li><strong>Weight.</strong> Scrapy 2.20 installs 49 packages. <code>requests</code> installs 5. Both counts are measured on your machine.</li>
+        <li><strong>No gain in speed.</strong> At a polite rate, the interval between two requests sets the speed. Parallel requests do not help. A new Scrapy project also sends one request at a time to a site, with 1 second between requests.</li>
+        <li><strong>Scrapy owns the main loop.</strong> Your tool asks questions, shows a progress bar and stops at the first hard failure. Each of these needs extra code around Scrapy.</li>
+        <li><strong>A book needs order.</strong> Scrapy gives no order for its answers. Chapter 1, 2, 3 in order is the natural form of a plain loop.</li>
+        <li><strong>Its pause saves the wrong thing.</strong> Scrapy saves the list of waiting requests. The tool must save the chapters.</li>
+      </ul>
+
+      <h3>What the plan takes from Scrapy</h3>
+      <p>Scrapy has good ideas, and each one is a small piece of code. Step 8 uses them: an interval from request start to request start, the wait that a site asks for (<code>Retry-After</code>), a fixed list of status codes that get a second try, the robots.txt check, and a count of requests at the end of a run.</p>
+
+      <h3>Where Scrapy is the correct tool</h3>
+      <p>Scrapy is correct for a wide crawl: many pages, no fixed order, and a table as the result. An example is a table of ratings from all 1,832 novel pages of Novelfull. Scrapy has the page cache, the automatic interval, the export to CSV and the pause for that job. Selenium is the wrong tool for it, because Selenium starts a browser to read HTML that a plain request gets.</p>
+      <p>This paragraph is my conclusion from the Scrapy documentation. It is not a measurement. The plan does not build that crawl, because you told me on 2026-11-28 that you wanted the list and not code.</p>
+
+      <h3>Where a browser is the correct tool</h3>
+      <p>A browser is correct for one case only: a public page whose text only JavaScript makes, with no check and no data address. For that case, use Playwright and not Selenium.</p>
+      <ul>
+        <li>Playwright reads the data that a page loads with one documented call. Selenium 4.54 has that only as a low-level interface.</li>
+        <li>Playwright waits for the page by itself. The 2023 script used a fixed sleep of 10 seconds.</li>
+        <li>Selenium is better in one case: you want Safari, which macOS already has, and no browser download.</li>
+      </ul>
+      <p>The cost is a package of 49 MB and a browser of about 280 MB. A research agent read both sizes from the package index and from the Playwright documentation. Thus a browser would be an optional extra, and the base install would not have it. No measured site needs it.</p>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back">Back</button>
+        <button class="btn primary" type="button" data-go="next">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" id="step-4">
+      <p class="eyebrow">Step 4 of 12 · about 2 min</p>
+      <h2>After the change, one part runs the download and the terminal only shows it</h2>
+<p class="lead">Before the single patterns, here is the full picture. Each later step looks at one part of it.</p>
+
+      <div class="today">
+        <span class="block-label">Today, in your code</span>
+        <p><code>cli.py</code> has 368 lines. Its function <code>_run</code> (<code>cli.py:73-170</code>) reads the arguments, asks the questions, runs the download, writes the book and prints each message. Thus no other part can start a download, and each test of a download must go through the terminal code.</p>
+      </div>
+
+      <figure>
+        <div class="diagram-container"><svg style="min-width:880px" viewBox="0 0 880 368" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="arch-title arch-desc">
+        <title id="arch-title">The parts of lightnovel-get after the change</title>
+        <desc id="arch-desc">The command line calls the lookup and the run. The run calls a source, the list planner, the store and the book writer. A source calls the HTTP client, which is the only part that talks to the web site. The run sends progress events back to the command line.</desc>
+        <defs>
+          <marker id="arch-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="arch-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- Arrows (drawn before the nodes) -->
+        <!-- cli.py to lookup.py -->
+        <path d="M224,184 H140 Q132,184 132,176 V104" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <!-- cli.py to run.py -->
+        <line x1="376" y1="172" x2="424" y2="172" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <!-- run.py back to cli.py: events (async) -->
+        <line x1="424" y1="196" x2="376" y2="196" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arch-arrow)"/>
+        <!-- lookup.py to store.py -->
+        <path d="M84,104 V288 Q84,296 92,296 H424" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <!-- lookup.py to sources/ -->
+        <line x1="176" y1="72" x2="224" y2="72" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <!-- run.py to sources/ -->
+        <path d="M516,152 V136 Q516,128 508,128 H308 Q300,128 300,120 V104" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <!-- run.py to toc.py -->
+        <line x1="608" y1="172" x2="656" y2="172" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <!-- run.py to store.py -->
+        <line x1="516" y1="216" x2="516" y2="264" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <!-- run.py to epub.py -->
+        <path d="M608,196 H624 Q632,196 632,204 V288 Q632,296 640,296 H656" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <!-- sources/ to fetch.py -->
+        <line x1="376" y1="72" x2="424" y2="72" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arch-arrow)"/>
+        <!-- fetch.py to The web site (HTTP) -->
+        <line x1="608" y1="72" x2="656" y2="72" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arch-arrow-link)"/>
+
+        <!-- Arrow labels -->
+        <rect x="182" y="54" width="36" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="200" y="63" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SEARCH</text>
+        <rect x="218" y="278" width="80" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="258" y="287" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">LIBRARY FIRST</text>
+        <rect x="524" y="234" width="72" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="560" y="243" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">EACH CHAPTER</text>
+        <rect x="382" y="202" width="36" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="400" y="211" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">EVENTS</text>
+
+        <!-- Node: lookup.py (NEW) -->
+        <rect x="40" y="40" width="136" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="40" y="40" width="136" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="48" y="48" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="62" y="57" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">NEW</text>
+        <text x="108" y="76" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">lookup.py</text>
+        <text x="108" y="92" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">typed text to a novel</text>
+
+        <!-- Node: sources/ (CHANGED) -->
+        <rect x="224" y="40" width="152" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="224" y="40" width="152" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="232" y="48" width="48" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="256" y="57" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CHANGED</text>
+        <text x="300" y="76" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">sources/</text>
+        <text x="300" y="92" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Source · NovelfullSource</text>
+
+        <!-- Node: fetch.py (CHANGED) -->
+        <rect x="424" y="40" width="184" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="424" y="40" width="184" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="432" y="48" width="48" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="456" y="57" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CHANGED</text>
+        <text x="516" y="76" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">fetch.py</text>
+        <text x="516" y="92" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">interval, retries, robots.txt</text>
+
+        <!-- Node: The web site (external) -->
+        <rect x="656" y="40" width="184" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="656" y="40" width="184" height="64" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <text x="748" y="68" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">The web site</text>
+        <text x="748" y="84" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">HTML over HTTP</text>
+
+        <!-- Node: cli.py (CHANGED, input) -->
+        <rect x="224" y="144" width="152" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="224" y="144" width="152" height="80" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+        <rect x="232" y="152" width="48" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
+        <text x="256" y="161" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CHANGED</text>
+        <text x="300" y="182" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">cli.py</text>
+        <text x="300" y="198" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">arguments, verbs,</text>
+        <text x="300" y="210" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">questions, output</text>
+
+        <!-- Node: run.py (NEW, focal) -->
+        <rect x="424" y="152" width="184" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="424" y="152" width="184" height="64" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <rect x="432" y="160" width="28" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
+        <text x="446" y="169" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">NEW</text>
+        <text x="516" y="188" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">run.py</text>
+        <text x="516" y="204" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">one run of one novel</text>
+
+        <!-- Node: toc.py (NEW) -->
+        <rect x="656" y="152" width="184" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="656" y="152" width="184" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="664" y="160" width="28" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="678" y="169" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">NEW</text>
+        <text x="748" y="188" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">toc.py</text>
+        <text x="748" y="204" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">which list pages to read</text>
+
+        <!-- Node: store.py (NEW, store) -->
+        <rect x="424" y="264" width="184" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="424" y="264" width="184" height="64" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <rect x="432" y="272" width="28" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.50)" stroke-width="0.8"/>
+        <text x="446" y="281" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">NEW</text>
+        <text x="516" y="300" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">store.py</text>
+        <text x="516" y="316" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">library.sqlite3</text>
+
+        <!-- Node: epub.py (CHANGED) -->
+        <rect x="656" y="264" width="184" height="64" rx="6" fill="#f5f5f5"/>
+        <rect x="656" y="264" width="184" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <rect x="664" y="272" width="48" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.40)" stroke-width="0.8"/>
+        <text x="688" y="281" fill="#2d3142" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">CHANGED</text>
+        <text x="748" y="300" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">epub.py</text>
+        <text x="748" y="316" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">Book · plan_book · write_epub</text>
+      </svg></div>
+        <figcaption>The parts after the change. An arrow means "calls". The dashed arrow is the stream of progress events from the run to the command line.</figcaption>
+      </figure>
+
+      <h3>What is new</h3>
+      <ul>
+        <li><code>run.py</code> runs one novel and has no terminal code. Step 9 shows it.</li>
+        <li><code>store.py</code> is the library on disk. Step 7 shows it.</li>
+        <li><code>lookup.py</code> turns a typed name into a novel. It asks the library first and the site second.</li>
+        <li><code>toc.py</code> decides which pages of a chapter list the tool must read. It is pure, so a test needs no network.</li>
+      </ul>
+
+      <h3>What stays</h3>
+      <ul>
+        <li><code>fetch.py</code> stays the only part that talks to a web site.</li>
+        <li><code>sources/</code> keeps one class for each site.</li>
+        <li>The plan adds no runtime dependency. <code>requests</code>, BeautifulSoup, lxml, EbookLib and Rich stay.</li>
+      </ul>
+
+      <div class="check">
+        <span class="block-label">How this design was made</span>
+        <p>Three independent designers each made a full design from the same facts. All three chose the same store. Three independent reviewers then examined the merged design for correctness, for your experience as the owner, and for simplicity. They found 48 points, and 13 of them were serious. Each serious point is corrected in the design on this page.</p>
+      </div>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back">Back</button>
+        <button class="btn primary" type="button" data-go="next">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" id="step-5">
+      <p class="eyebrow">Step 5 of 12 · about 3 min</p>
+      <h2>Each site is one class behind one interface</h2>
+<p class="lead">The tool reads Novelfull today, and a second site later. The part that runs the download must not know which site it reads.</p>
+
+      <div class="today">
+        <span class="block-label">Today, in your code</span>
+        <p>Your code has this idea already. <code>Source</code> (<code>sources/__init__.py:23-43</code>) is one interface, and <code>default_sources</code> (<code>sources/__init__.py:46-50</code>) is the list of sites.</p>
+        <p>Two of its methods block the next steps. <code>url_for(name)</code> must give one address with no request, so it cannot search. <code>chapters(novel, numbers)</code> gets the list and the text in one loop (<code>sources/novelfull.py:80-96</code>), so the caller cannot skip a chapter that is stored.</p>
+      </div>
+
+      <div class="pattern-line"><span class="name">Strategy</span><span class="tag exists">in the code today</span><span class="tag now">changed in PR4</span></div>
+      <p>One interface, and one class for each way to do the job. The caller holds the interface and does not know the class.</p>
+
+      <figure>
+        <div class="diagram-container"><svg style="min-width:880px" viewBox="0 0 880 672" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="source-title source-desc">
+        <title id="source-title">One interface for each site</title>
+        <desc id="source-desc">NovelfullSource realizes the Source and Searchable interfaces and uses a Fetcher. The run depends only on Source. A registry creates the sources. A second site is one more class that realizes Source.</desc>
+        <defs>
+          <marker id="source-triangle" markerWidth="16" markerHeight="12" refX="15" refY="6" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 0, 16 6, 0 12" fill="#f5f5f5" stroke="#2d3142" stroke-width="1"/>
+          </marker>
+          <marker id="source-diamond-filled" markerWidth="18" markerHeight="10" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 5, 9 0, 18 5, 9 10" fill="#2d3142"/>
+          </marker>
+          <marker id="source-diamond-hollow" markerWidth="18" markerHeight="10" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 5, 9 0, 18 5, 9 10" fill="#f5f5f5" stroke="#2d3142" stroke-width="1"/>
+          </marker>
+          <marker id="source-open" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M0,0 L9,4 L0,8" fill="none" stroke="#4f5d75" stroke-width="1"/>
+          </marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- Relationships (drawn before boxes) -->
+        <!-- NovelfullSource realizes Source (accent group) -->
+        <line x1="504" y1="300" x2="504" y2="220" stroke="#bf4520" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#source-triangle)"/>
+        <!-- SecondSiteSource realizes Source (accent group) -->
+        <path d="M172,300 V268 Q172,260 180,260 H432 Q440,260 440,252 V220" fill="none" stroke="#bf4520" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#source-triangle)"/>
+        <!-- NovelfullSource realizes Searchable -->
+        <path d="M552,332 H732 Q740,332 740,324 V120" fill="none" stroke="#2d3142" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#source-triangle)"/>
+        <!-- NovelfullSource associates Fetcher -->
+        <path d="M552,368 H672 Q680,368 680,376 V460" fill="none" stroke="#4f5d75" stroke-width="1" marker-end="url(#source-open)"/>
+        <!-- run.py depends on Source -->
+        <line x1="304" y1="100" x2="372" y2="100" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#source-open)"/>
+        <!-- sources/__init__.py depends on NovelfullSource -->
+        <path d="M272,520 H464 Q472,520 472,512 V400" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#source-open)"/>
+
+        <!-- Dependency labels -->
+        <rect x="322" y="80" width="32" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="338" y="89" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">USES</text>
+        <rect x="344" y="500" width="48" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="368" y="509" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CREATES</text>
+
+        <!-- Association multiplicities -->
+        <rect x="564" y="350" width="12" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="570" y="359" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">1</text>
+        <rect x="688" y="436" width="12" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="694" y="445" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">1</text>
+
+        <!-- Class: run.py (module) -->
+        <rect x="40" y="40" width="264" height="100" rx="6" fill="#f5f5f5"/>
+        <rect x="40" y="40" width="264" height="100" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="40" y1="80" x2="304" y2="80" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="172" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«module»</text>
+        <text x="172" y="72" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">run.py</text>
+        <text x="56" y="100" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ open_novel(source, url, ctx)</text>
+        <text x="56" y="120" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ download(opened, selection, path, ctx)</text>
+
+        <!-- Class: Source (interface, focal) -->
+        <rect x="372" y="40" width="200" height="180" rx="6" fill="#f5f5f5"/>
+        <rect x="372" y="40" width="200" height="180" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <line x1="372" y1="80" x2="572" y2="80" stroke="rgba(191,69,32,0.40)" stroke-width="1"/>
+        <line x1="372" y1="120" x2="572" y2="120" stroke="rgba(191,69,32,0.40)" stroke-width="1"/>
+        <text x="472" y="56" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«interface»</text>
+        <text x="472" y="72" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Source</text>
+        <text x="388" y="100" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ name: str</text>
+        <text x="388" y="140" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ matches(url): bool</text>
+        <text x="388" y="160" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ novel(url): (Novel, Toc)</text>
+        <text x="388" y="180" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ chapter(ref): str</text>
+        <text x="388" y="200" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ clean(raw, url): str</text>
+
+        <!-- Class: Searchable (interface) -->
+        <rect x="640" y="40" width="200" height="80" rx="6" fill="#f5f5f5"/>
+        <rect x="640" y="40" width="200" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="640" y1="80" x2="840" y2="80" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="740" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«interface»</text>
+        <text x="740" y="72" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Searchable</text>
+        <text x="656" y="100" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ search(query): Sequence[Hit]</text>
+
+        <!-- Class: SecondSiteSource (optional, later) -->
+        <rect x="92" y="300" width="160" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="92" y="300" width="160" height="48" rx="6" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.20)" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="172" y="319" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«later»</text>
+        <text x="172" y="335" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">SecondSiteSource</text>
+
+        <!-- Class: NovelfullSource -->
+        <rect x="392" y="300" width="160" height="100" rx="6" fill="#f5f5f5"/>
+        <rect x="392" y="300" width="160" height="100" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="392" y1="340" x2="552" y2="340" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="472" y="324" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">NovelfullSource</text>
+        <text x="408" y="360" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">- fetcher: Fetcher</text>
+        <text x="408" y="380" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">- base_url: str</text>
+
+        <!-- Class: sources/__init__.py (registry) -->
+        <rect x="72" y="460" width="200" height="120" rx="6" fill="#f5f5f5"/>
+        <rect x="72" y="460" width="200" height="120" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="72" y1="500" x2="272" y2="500" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="172" y="476" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«registry»</text>
+        <text x="172" y="492" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">sources/__init__.py</text>
+        <text x="88" y="520" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ default_sources(fetcher)</text>
+        <text x="88" y="540" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ source_for(url, sources)</text>
+        <text x="88" y="560" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ source_named(name, sources)</text>
+
+        <!-- Class: Fetcher -->
+        <rect x="600" y="460" width="160" height="100" rx="6" fill="#f5f5f5"/>
+        <rect x="600" y="460" width="160" height="100" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="600" y1="500" x2="760" y2="500" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="680" y="484" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Fetcher</text>
+        <text x="616" y="520" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ text(url): str</text>
+        <text x="616" y="540" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ content(url): bytes</text>
+
+        <!-- Legend: relationship vocabulary -->
+        <line x1="40" y1="612" x2="840" y2="612" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="40" y="628" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.18em">LEGEND · RELATIONSHIPS</text>
+
+        <line x1="40" y1="644" x2="68" y2="644" stroke="#2d3142" stroke-width="1" marker-end="url(#source-triangle)"/>
+        <text x="76" y="648" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Inheritance</text>
+
+        <line x1="160" y1="644" x2="188" y2="644" stroke="#2d3142" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#source-triangle)"/>
+        <text x="196" y="648" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Realization</text>
+
+        <line x1="280" y1="644" x2="308" y2="644" stroke="#2d3142" stroke-width="1" marker-start="url(#source-diamond-filled)"/>
+        <text x="316" y="648" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Composition · owns</text>
+
+        <line x1="436" y1="644" x2="464" y2="644" stroke="#2d3142" stroke-width="1" marker-start="url(#source-diamond-hollow)"/>
+        <text x="472" y="648" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Aggregation · has</text>
+
+        <line x1="588" y1="644" x2="616" y2="644" stroke="#4f5d75" stroke-width="1" marker-end="url(#source-open)"/>
+        <text x="624" y="648" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Association</text>
+
+        <line x1="708" y1="644" x2="736" y2="644" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#source-open)"/>
+        <text x="744" y="648" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Dependency · uses</text>
+      </svg></div>
+        <figcaption>The run uses <code>Source</code> only. <code>NovelfullSource</code> is the one class of today. A second site is one more class and one more line in the list of sources.</figcaption>
+      </figure>
+
+      <div class="answer">
+        <span class="block-label">What changes</span>
+        <ul>
+          <li><code>novel(url)</code> gives the novel and its chapter list.</li>
+          <li><code>chapter(ref)</code> gives one chapter as the site sent it. The run decides which chapters it asks for.</li>
+          <li><code>clean(raw, url)</code> makes book text from that chapter. It is pure, so it can run again later with no request.</li>
+          <li><code>search(query)</code> is a second, optional interface. A site with no usable search does not have it, and an address always works.</li>
+        </ul>
+      </div>
+
+      <h3>Two more pattern names in the same picture</h3>
+      <ul>
+        <li><strong>Adapter.</strong> A site gives HTML. <code>NovelfullSource</code> turns it into the types of your tool. <span class="tag exists">in the code today</span></li>
+        <li><strong>Registry.</strong> <code>default_sources</code> is one explicit list, and <code>source_for</code> finds the class for an address. <span class="tag exists">in the code today</span></li>
+      </ul>
+
+      <h3>Not built now</h3>
+      <ul>
+        <li><strong>Template method.</strong> readnovelfull.com has nearly the same page layout as Novelfull (measured). A shared base class is correct when you add a site of the same layout family, and not before. <span class="tag later">later</span></li>
+        <li><strong>Plugin discovery.</strong> Tools with hundreds of sites load adapters from packages. You are the one owner, and an explicit list is easier to read. <span class="tag never">not used</span></li>
+      </ul>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back">Back</button>
+        <button class="btn primary" type="button" data-go="next">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" id="step-6">
+      <p class="eyebrow">Step 6 of 12 · about 3 min</p>
+      <h2>A chapter has a key, and a list has one of two forms</h2>
+<p class="lead">The site answers. What comes back must tell the tool which chapter is which, also after the site changes its list.</p>
+
+      <div class="today">
+        <span class="block-label">Today, in your code</span>
+        <p>A chapter is a position. <code>ChapterRef</code> (<code>model.py:27-30</code>) has <code>number</code>, <code>title</code> and <code>url</code>. The adapter gets the list page for that number again and takes the link at that index (<code>sources/novelfull.py:84-94</code>).</p>
+        <p>If the site adds one chapter before position 40, each later number points at a different chapter. The tool does not see that. A review agent reproduced it: the request for number 2 returned the chapter with the title "Chapter 1".</p>
+      </div>
+
+      <div class="pattern-line"><span class="name">Value object</span><span class="tag exists">in the code today</span></div>
+      <div class="pattern-line"><span class="name">Tagged union</span><span class="tag now">built in PR4</span></div>
+      <p>A value object is data that cannot change after it is made. A tagged union is a value that has one of a fixed set of forms, and the type says which form it is.</p>
+
+      <figure>
+        <div class="diagram-container"><svg style="min-width:880px" viewBox="0 0 880 640" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="model-title model-desc">
+        <title id="model-title">What a source gives back</title>
+        <desc id="model-desc">A source gives a Novel and a Toc. A Toc is a Listed value or a Paged value. Both hold ChapterRef values. A ChapterRef has a stable key and an access value that is free or locked.</desc>
+        <defs>
+          <marker id="model-triangle" markerWidth="16" markerHeight="12" refX="15" refY="6" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 0, 16 6, 0 12" fill="#f5f5f5" stroke="#2d3142" stroke-width="1"/>
+          </marker>
+          <marker id="model-diamond-filled" markerWidth="18" markerHeight="10" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 5, 9 0, 18 5, 9 10" fill="#2d3142"/>
+          </marker>
+          <marker id="model-diamond-hollow" markerWidth="18" markerHeight="10" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 5, 9 0, 18 5, 9 10" fill="#f5f5f5" stroke="#2d3142" stroke-width="1"/>
+          </marker>
+          <marker id="model-open" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M0,0 L9,4 L0,8" fill="none" stroke="#4f5d75" stroke-width="1"/>
+          </marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- Relationships (drawn before boxes) -->
+        <!-- Listed inherits from Toc -->
+        <line x1="488" y1="168" x2="488" y2="120" stroke="#4f5d75" stroke-width="1" marker-end="url(#model-triangle)"/>
+        <!-- Paged inherits from Toc -->
+        <line x1="592" y1="168" x2="592" y2="120" stroke="#4f5d75" stroke-width="1" marker-end="url(#model-triangle)"/>
+        <!-- Listed has ChapterRef (aggregation) -->
+        <line x1="488" y1="240" x2="488" y2="404" stroke="#4f5d75" stroke-width="1" marker-start="url(#model-diamond-hollow)"/>
+        <!-- Paged has ChapterRef (aggregation) -->
+        <line x1="592" y1="332" x2="592" y2="404" stroke="#4f5d75" stroke-width="1" marker-start="url(#model-diamond-hollow)"/>
+        <!-- ChapterRef associates Access -->
+        <line x1="440" y1="480" x2="360" y2="480" stroke="#4f5d75" stroke-width="1" marker-end="url(#model-open)"/>
+
+        <!-- Multiplicities: Listed to ChapterRef -->
+        <rect x="470" y="262" width="12" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="476" y="271" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">1</text>
+        <rect x="454" y="384" width="28" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="468" y="393" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">0..*</text>
+
+        <!-- Multiplicities: Paged to ChapterRef -->
+        <rect x="598" y="354" width="12" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="604" y="363" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">1</text>
+        <rect x="598" y="384" width="28" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="612" y="393" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">0..*</text>
+
+        <!-- Multiplicities: ChapterRef to Access -->
+        <rect x="404" y="462" width="28" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="418" y="471" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">0..*</text>
+        <rect x="372" y="462" width="12" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="378" y="471" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">1</text>
+
+        <!-- Annotation callout: Novel and Toc -->
+        <text x="350" y="78" fill="#2d3142" font-size="14" font-style="italic" font-family="'Instrument Serif', serif" text-anchor="middle">novel(url) returns</text>
+        <text x="350" y="96" fill="#2d3142" font-size="14" font-style="italic" font-family="'Instrument Serif', serif" text-anchor="middle">a Novel and a Toc</text>
+        <path d="M 282,86 Q 262,96 242,86" fill="none" stroke="rgba(45,49,66,0.40)" stroke-width="1" stroke-dasharray="4,3"/>
+        <circle cx="242" cy="86" r="2" fill="#2d3142"/>
+        <path d="M 418,86 Q 438,96 458,86" fill="none" stroke="rgba(45,49,66,0.40)" stroke-width="1" stroke-dasharray="4,3"/>
+        <circle cx="458" cy="86" r="2" fill="#2d3142"/>
+
+        <!-- Class: Novel -->
+        <rect x="40" y="40" width="200" height="152" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="40" y1="80" x2="240" y2="80" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="140" y="65" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Novel</text>
+        <text x="56" y="100" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ title: str</text>
+        <text x="56" y="120" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ url: str</text>
+        <text x="56" y="140" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ authors: tuple[str, ...]</text>
+        <text x="56" y="160" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ status: str | None</text>
+        <text x="56" y="180" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ cover_url: str | None</text>
+
+        <!-- Class: Toc (abstract, union) -->
+        <rect x="460" y="40" width="160" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="460" y1="88" x2="620" y2="88" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="540" y="57" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«union»</text>
+        <text x="540" y="75" fill="#2d3142" font-size="12" font-weight="600" font-style="italic" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Toc</text>
+        <text x="476" y="108" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ toc_total(toc): int</text>
+
+        <!-- Class: Listed -->
+        <rect x="280" y="168" width="240" height="72" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="280" y1="208" x2="520" y2="208" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="400" y="193" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Listed</text>
+        <text x="296" y="228" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ refs: tuple[ChapterRef, ...]</text>
+
+        <!-- Class: Paged -->
+        <rect x="560" y="168" width="280" height="164" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="560" y1="208" x2="840" y2="208" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <line x1="560" y1="300" x2="840" y2="300" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="700" y="193" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Paged</text>
+        <text x="576" y="228" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ page_size: int</text>
+        <text x="576" y="248" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ page_count: int</text>
+        <text x="576" y="268" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ first_page: tuple[ChapterRef, ...]</text>
+        <text x="576" y="288" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ last_page: tuple[ChapterRef, ...]</text>
+        <text x="576" y="320" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ read_page(page): tuple[ChapterRef, ...]</text>
+
+        <!-- Class: ChapterRef (focal) -->
+        <rect x="440" y="404" width="200" height="132" rx="6" fill="#f5f5f5"/>
+        <rect x="440" y="404" width="200" height="132" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <line x1="440" y1="444" x2="640" y2="444" stroke="rgba(191,69,32,0.40)" stroke-width="1"/>
+        <text x="540" y="429" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">ChapterRef</text>
+        <text x="456" y="464" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ key: str</text>
+        <text x="456" y="484" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ url: str</text>
+        <text x="456" y="504" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ title: str</text>
+        <text x="456" y="524" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ access: Access</text>
+
+        <!-- Class: Access (enumeration) -->
+        <rect x="200" y="420" width="160" height="100" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="200" y1="468" x2="360" y2="468" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="280" y="437" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«enumeration»</text>
+        <text x="280" y="455" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Access</text>
+        <text x="216" y="488" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">FREE</text>
+        <text x="216" y="508" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">LOCKED</text>
+
+        <!-- Legend: relationship vocabulary -->
+        <line x1="40" y1="576" x2="840" y2="576" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="40" y="592" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.18em">LEGEND · RELATIONSHIPS</text>
+
+        <line x1="40" y1="612" x2="68" y2="612" stroke="#2d3142" stroke-width="1" marker-end="url(#model-triangle)"/>
+        <text x="76" y="615" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Inheritance</text>
+
+        <line x1="160" y1="612" x2="188" y2="612" stroke="#2d3142" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#model-triangle)"/>
+        <text x="196" y="615" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Realization</text>
+
+        <line x1="280" y1="612" x2="308" y2="612" stroke="#2d3142" stroke-width="1" marker-start="url(#model-diamond-filled)"/>
+        <text x="316" y="615" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Composition · owns</text>
+
+        <line x1="436" y1="612" x2="464" y2="612" stroke="#2d3142" stroke-width="1" marker-start="url(#model-diamond-hollow)"/>
+        <text x="472" y="615" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Aggregation · has</text>
+
+        <line x1="588" y1="612" x2="616" y2="612" stroke="#4f5d75" stroke-width="1" marker-end="url(#model-open)"/>
+        <text x="624" y="615" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Association</text>
+
+        <line x1="708" y1="612" x2="736" y2="612" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#model-open)"/>
+        <text x="744" y="615" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Dependency · uses</text>
+      </svg></div>
+        <figcaption>A <code>ChapterRef</code> has a stable <code>key</code>. A <code>Toc</code> is a <code>Listed</code> value or a <code>Paged</code> value.</figcaption>
+      </figure>
+
+      <div class="answer">
+        <span class="block-label">What changes</span>
+        <ul>
+          <li><strong>The key is the identity.</strong> For Novelfull it is the path of the chapter address. The position only says where the chapter is in the list now.</li>
+          <li><strong>The list has a form.</strong> Novelfull gives pages of 50 links, which is <code>Paged</code>. readnovelfull.com, novelhall.com and the Fenrir Realm list give all chapters in one answer, which is <code>Listed</code> (measured). One <code>match</code> in <code>toc.py</code> replaces page arithmetic in each adapter.</li>
+          <li><strong>A lock is data.</strong> <code>access</code> is <code>FREE</code> or <code>LOCKED</code>. The tool never asks for a locked chapter. It tells you the count and the range, and a later run gets the chapter when the site frees it.</li>
+        </ul>
+      </div>
+
+      <h3>Not built now</h3>
+      <p>wuxiaworld.com has no chapter list. Each chapter names the next chapter (measured). That is a third form, <code>Chain</code>. It gets built with the first site that needs it. <span class="tag later">later</span></p>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back">Back</button>
+        <button class="btn primary" type="button" data-go="next">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" id="step-7">
+      <p class="eyebrow">Step 7 of 12 · about 4 min</p>
+      <h2>Each chapter goes to disk when it arrives</h2>
+<p class="lead">Chapter 800 of 2,276 arrives. Then the terminal window closes.</p>
+
+      <div class="today">
+        <span class="block-label">Today, in your code</span>
+        <p><code>_download</code> (<code>cli.py:305-326</code>) adds each chapter to a list in memory. <code>write_epub</code> runs one time, at the end (<code>cli.py:139-142</code>). Until then no byte is on disk.</p>
+        <p>The loop also knows only two results for a chapter: done, or an error that stops the run (<code>cli.py:137-138</code>). A locked chapter or a broken page has no place.</p>
+        <p>Memory is not the problem. Measured: 2,000 chapters need a peak of 100 MB. The problem is that the work is not safe.</p>
+      </div>
+
+      <div class="pattern-line"><span class="name">Repository</span><span class="tag now">built in PR5</span></div>
+      <p>One object keeps the data, and the other parts do not know how. Here it is <code>Store</code>, on one SQLite file.</p>
+      <div class="pattern-line"><span class="name">State machine</span><span class="tag now">built in PR5</span></div>
+      <p>A thing has exactly one of a fixed set of states, and a fixed set of events moves it from one state to the next.</p>
+
+      <figure>
+        <div class="diagram-container"><svg style="min-width:880px" viewBox="0 0 880 428" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="state-title state-desc">
+        <title id="state-title">The states of one chapter</title>
+        <desc id="state-desc">A chapter starts as PENDING or LOCKED when the site list shows it. A stored body makes it DONE. A page with no text makes it FAILED, and a later run tries it again. A locked chapter becomes PENDING when the site frees it. DONE never changes.</desc>
+        <defs>
+          <marker id="state-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- Transitions (drawn first) -->
+        <!-- start to PENDING -->
+        <line x1="70" y1="188" x2="184" y2="188" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#state-arrow)"/>
+        <!-- start to LOCKED -->
+        <path d="M64,182 V76 Q64,68 72,68 H184" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#state-arrow)"/>
+        <!-- LOCKED to PENDING -->
+        <line x1="252" y1="96" x2="252" y2="160" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#state-arrow)"/>
+        <!-- PENDING to LOCKED -->
+        <line x1="316" y1="160" x2="316" y2="96" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#state-arrow)"/>
+        <!-- PENDING to DONE (happy path) -->
+        <line x1="384" y1="188" x2="624" y2="188" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#state-arrow)"/>
+        <!-- PENDING to FAILED -->
+        <line x1="284" y1="216" x2="284" y2="280" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#state-arrow)"/>
+        <!-- FAILED to DONE -->
+        <path d="M384,308 H716 Q724,308 724,300 V216" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#state-arrow)"/>
+        <!-- FAILED to FAILED (self-loop) -->
+        <path d="M252,336 V360 Q252,368 260,368 H308 Q316,368 316,360 V336" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#state-arrow)"/>
+
+        <!-- Transition labels -->
+        <rect x="92" y="168" width="68" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="126" y="177" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">LISTED FREE</text>
+
+        <rect x="88" y="48" width="80" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="128" y="57" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">LISTED LOCKED</text>
+
+        <rect x="164" y="122" width="80" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="204" y="131" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SITE FREES IT</text>
+
+        <rect x="324" y="122" width="80" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="364" y="131" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SITE LOCKS IT</text>
+
+        <rect x="470" y="168" width="68" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="504" y="177" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">BODY STORED</text>
+
+        <rect x="228" y="242" width="48" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="252" y="251" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NO TEXT</text>
+
+        <rect x="520" y="288" width="68" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="554" y="297" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">BODY STORED</text>
+
+        <rect x="250" y="376" width="68" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="284" y="385" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">FAILS AGAIN</text>
+
+        <!-- Annotation callout leader (dashed, no marker) -->
+        <path d="M432,241 Q356,241 356,216" fill="none" stroke="rgba(45,49,66,0.40)" stroke-width="1" stroke-dasharray="4,3"/>
+
+        <!-- Start dot -->
+        <circle cx="64" cy="188" r="6" fill="#2d3142"/>
+
+        <!-- State: LOCKED -->
+        <rect x="184" y="40" width="200" height="56" rx="8" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="284" y="65" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">LOCKED</text>
+        <text x="284" y="81" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">never requested</text>
+
+        <!-- State: PENDING -->
+        <rect x="184" y="160" width="200" height="56" rx="8" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="284" y="185" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">PENDING</text>
+        <text x="284" y="201" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">not fetched yet</text>
+
+        <!-- State: DONE (focal) -->
+        <rect x="624" y="160" width="200" height="56" rx="8" fill="#f5f5f5"/>
+        <rect x="624" y="160" width="200" height="56" rx="8" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <text x="724" y="185" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">DONE</text>
+        <text x="724" y="201" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">the body is in the store</text>
+
+        <!-- State: FAILED -->
+        <rect x="184" y="280" width="200" height="56" rx="8" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="284" y="305" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">FAILED</text>
+        <text x="284" y="321" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">tried again by the next run</text>
+
+        <!-- Annotation callout -->
+        <circle cx="356" cy="216" r="2" fill="#2d3142"/>
+        <text x="440" y="246" fill="#2d3142" font-size="14" font-style="italic" font-family="'Instrument Serif', serif">No state for a chapter in flight.</text>
+        <text x="440" y="264" fill="#2d3142" font-size="14" font-style="italic" font-family="'Instrument Serif', serif">A crash leaves PENDING.</text>
+      </svg></div>
+        <figcaption>The four states of one chapter. A database rule makes a wrong pair impossible: a chapter is <code>DONE</code> if and only if its text is in the store.</figcaption>
+      </figure>
+
+      <div class="answer">
+        <span class="block-label">What changes</span>
+        <ul>
+          <li><strong>One file.</strong> <code>library.sqlite3</code> in <code>~/Library/Application Support/lightnovel-get</code>. SQLite is in the standard library of Python.</li>
+          <li><strong>One transaction for each chapter.</strong> The state and the text go to disk together. A kill loses only the chapter in flight.</li>
+          <li><strong>The same command continues.</strong> The tool compares the list of the site with the stored list and gets only the chapters that are missing.</li>
+          <li><strong>The store keeps the page part as the site sent it.</strong> The cleaner runs when the book is built. Thus a better cleaner reaches each stored chapter with no new download. The cost is 1.9 seconds for 2,276 chapters (measured by a design agent).</li>
+        </ul>
+      </div>
+
+      <h3>What a review agent counted</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Case</th><th>Requests</th><th>Result</th></tr></thead>
+          <tbody>
+            <tr><th>A kill during chapter 800 of 2,276, then the same command</th><td>848, then 1,480</td><td>The kill costs 4 more requests than a run with no kill. No chapter is requested two times.</td></tr>
+            <tr><th>The site adds one chapter before position 40, then the same command</th><td>48</td><td>The tool reads the list again and gets 1 chapter. Each old chapter keeps its file name in the book.</td></tr>
+            <tr><th>180 chapters, the last 71 locked, then the same command one month later when 10 are free</th><td>113, then 13</td><td>The tool never asks for a locked chapter.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>These counts come from a step-by-step check of the design, not from a run of built code. The plan makes each one a test.</p>
+
+      <h3>Not used</h3>
+      <ul>
+        <li><strong>An HTTP cache library.</strong> It knows addresses. It cannot tell "the chapter is complete" from "the address gave an answer". <span class="tag never">not used</span></li>
+        <li><strong>A folder of files.</strong> The files and an index would be two things that must agree. One transaction has no such gap. All three independent designs chose SQLite. <span class="tag never">not used</span></li>
+      </ul>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back">Back</button>
+        <button class="btn primary" type="button" data-go="next">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" id="step-8">
+      <p class="eyebrow">Step 8 of 12 · about 4 min</p>
+      <h2>The fetch rules become one pure function</h2>
+<p class="lead">Between two chapters the tool waits. How long does it wait, and what does it do with a bad answer?</p>
+
+      <div class="today">
+        <span class="block-label">Today, in your code</span>
+        <p><code>Fetcher._get</code> (<code>fetch.py:52-79</code>) mixes the network call with the rules. It waits 0.5 seconds after each answer and tries 3 more times on 429 and 5xx.</p>
+        <p>It sees a bot check by one header only (<code>fetch.py:68</code>). Measured on 2026-12-04: ranobes.top sends a challenge page with no such header. The tool would send 4 requests to that bot check.</p>
+        <p>It does not read the wait that a site asks for (<code>Retry-After</code>), and it does not read robots.txt.</p>
+      </div>
+
+      <div class="pattern-line"><span class="name">Policy as a pure function</span><span class="tag now">built in PR3</span></div>
+      <p>The rule that decides is a function with no network and no clock. The part that talks to the network only does what the function says. A test gives the function a status and gets the decision.</p>
+
+      <figure>
+        <div class="diagram-container"><svg style="min-width:880px" viewBox="0 0 880 628" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="fetch-title fetch-desc">
+        <title id="fetch-title">The fetch rules as one pure function</title>
+        <desc id="fetch-desc">Fetcher sends each request and asks the pure function classify what the answer means. classify returns a FetchError to raise, a Retry with a wait, or nothing. BlockedError and NotFoundError are kinds of FetchError. Fetcher reads robots.txt with the standard parser.</desc>
+        <defs>
+          <marker id="fetch-triangle" markerWidth="16" markerHeight="12" refX="15" refY="6" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 0, 16 6, 0 12" fill="#f5f5f5" stroke="#2d3142" stroke-width="1"/>
+          </marker>
+          <marker id="fetch-diamond-filled" markerWidth="18" markerHeight="10" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 5, 9 0, 18 5, 9 10" fill="#2d3142"/>
+          </marker>
+          <marker id="fetch-diamond-hollow" markerWidth="18" markerHeight="10" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 5, 9 0, 18 5, 9 10" fill="#f5f5f5" stroke="#2d3142" stroke-width="1"/>
+          </marker>
+          <marker id="fetch-open" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M0,0 L9,4 L0,8" fill="none" stroke="#4f5d75" stroke-width="1"/>
+          </marker>
+          <marker id="fetch-open-accent" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M0,0 L9,4 L0,8" fill="none" stroke="#bf4520" stroke-width="1"/>
+          </marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- Relationships (drawn before boxes) -->
+        <!-- Fetcher depends on classify (focal edge) -->
+        <line x1="200" y1="140" x2="280" y2="140" stroke="#bf4520" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#fetch-open-accent)"/>
+        <!-- classify depends on Retry -->
+        <line x1="600" y1="140" x2="680" y2="140" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#fetch-open)"/>
+        <!-- classify depends on FetchError -->
+        <line x1="560" y1="196" x2="560" y2="244" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#fetch-open)"/>
+        <!-- NotFoundError inherits from FetchError -->
+        <line x1="464" y1="392" x2="464" y2="344" stroke="#2d3142" stroke-width="1" marker-end="url(#fetch-triangle)"/>
+        <!-- BlockedError inherits from FetchError -->
+        <line x1="656" y1="392" x2="656" y2="344" stroke="#2d3142" stroke-width="1" marker-end="url(#fetch-triangle)"/>
+        <!-- Fetcher depends on RobotFileParser -->
+        <line x1="120" y1="240" x2="120" y2="288" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#fetch-open)"/>
+
+        <!-- Relationship labels -->
+        <rect x="224" y="120" width="32" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="240" y="129" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">ASKS</text>
+        <rect x="618" y="120" width="44" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="640" y="129" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RETURNS</text>
+        <rect x="568" y="214" width="44" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="590" y="223" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RETURNS</text>
+        <rect x="128" y="258" width="32" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="144" y="267" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">USES</text>
+
+        <!-- Class: Fetcher -->
+        <rect x="40" y="40" width="160" height="200" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="40" y1="80" x2="200" y2="80" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <line x1="40" y1="160" x2="200" y2="160" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="120" y="64" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Fetcher</text>
+        <text x="56" y="100" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">- delay: float</text>
+        <text x="56" y="120" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">- retries: int</text>
+        <text x="56" y="140" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">- max_wait: float</text>
+        <text x="56" y="180" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ text(url): str</text>
+        <text x="56" y="200" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ content(url): bytes</text>
+        <text x="56" y="220" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ close()</text>
+
+        <!-- Class: classify (focal) -->
+        <rect x="280" y="88" width="320" height="108" rx="6" fill="#f5f5f5"/>
+        <rect x="280" y="88" width="320" height="108" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <line x1="280" y1="136" x2="600" y2="136" stroke="rgba(191,69,32,0.40)" stroke-width="1"/>
+        <text x="440" y="106" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«pure function»</text>
+        <text x="440" y="124" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">classify</text>
+        <text x="296" y="156" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ classify(status, headers, requested, final, head)</text>
+        <text x="296" y="176" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">returns FetchError | Retry | None</text>
+
+        <!-- Class: Retry -->
+        <rect x="680" y="108" width="160" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="680" y1="148" x2="840" y2="148" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="760" y="132" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Retry</text>
+        <text x="696" y="168" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ wait: float | None</text>
+
+        <!-- Class: FetchError -->
+        <rect x="440" y="244" width="240" height="100" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="440" y1="284" x2="680" y2="284" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="560" y="268" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">FetchError</text>
+        <text x="456" y="304" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ url: str</text>
+        <text x="456" y="324" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ reason: str</text>
+
+        <!-- Class: NotFoundError -->
+        <rect x="392" y="392" width="144" height="48" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="464" y="420" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">NotFoundError</text>
+
+        <!-- Class: BlockedError -->
+        <rect x="576" y="392" width="160" height="136" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="576" y1="432" x2="736" y2="432" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="656" y="416" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">BlockedError</text>
+        <text x="592" y="450" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.08em">subclasses</text>
+        <text x="592" y="468" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">BotCheckError</text>
+        <text x="592" y="488" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">LoginWallError</text>
+        <text x="592" y="508" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">RobotsError</text>
+
+        <!-- Class: RobotFileParser (external) -->
+        <rect x="40" y="288" width="200" height="128" rx="6" fill="#f5f5f5"/>
+        <rect x="40" y="288" width="200" height="128" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <line x1="40" y1="336" x2="240" y2="336" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="140" y="306" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«standard library»</text>
+        <text x="140" y="324" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">RobotFileParser</text>
+        <text x="56" y="356" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ parse(lines)</text>
+        <text x="56" y="376" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ can_fetch(agent, url): bool</text>
+        <text x="56" y="396" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ crawl_delay(agent)</text>
+
+        <!-- Legend: relationship vocabulary -->
+        <line x1="40" y1="568" x2="840" y2="568" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="40" y="584" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.18em">LEGEND · RELATIONSHIPS</text>
+
+        <line x1="40" y1="600" x2="68" y2="600" stroke="#2d3142" stroke-width="1" marker-end="url(#fetch-triangle)"/>
+        <text x="76" y="603" fill="#4f5d75" font-size="9" font-family="'Geist', system-ui, sans-serif">Inheritance</text>
+
+        <line x1="156" y1="600" x2="184" y2="600" stroke="#2d3142" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#fetch-triangle)"/>
+        <text x="192" y="603" fill="#4f5d75" font-size="9" font-family="'Geist', system-ui, sans-serif">Realization</text>
+
+        <line x1="272" y1="600" x2="300" y2="600" stroke="#2d3142" stroke-width="1" marker-start="url(#fetch-diamond-filled)"/>
+        <text x="308" y="603" fill="#4f5d75" font-size="9" font-family="'Geist', system-ui, sans-serif">Composition · owns</text>
+
+        <line x1="424" y1="600" x2="452" y2="600" stroke="#2d3142" stroke-width="1" marker-start="url(#fetch-diamond-hollow)"/>
+        <text x="460" y="603" fill="#4f5d75" font-size="9" font-family="'Geist', system-ui, sans-serif">Aggregation · has</text>
+
+        <line x1="572" y1="600" x2="600" y2="600" stroke="#4f5d75" stroke-width="1" marker-end="url(#fetch-open)"/>
+        <text x="608" y="603" fill="#4f5d75" font-size="9" font-family="'Geist', system-ui, sans-serif">Association</text>
+
+        <line x1="688" y1="600" x2="716" y2="600" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#fetch-open)"/>
+        <text x="724" y="603" fill="#4f5d75" font-size="9" font-family="'Geist', system-ui, sans-serif">Dependency · uses</text>
+      </svg></div>
+        <figcaption><code>Fetcher</code> asks <code>classify</code> what an answer means. <code>classify</code> returns an error to raise, a wait, or nothing.</figcaption>
+      </figure>
+
+      <div class="answer">
+        <span class="block-label">The fixed order in classify</span>
+        <ol>
+          <li>A bot check stops the run. The sign is the header, or a 403 or 503 answer that starts with a challenge page.</li>
+          <li>A redirect to a login page stops the run.</li>
+          <li>429 or 503 waits. The wait is what the site asks for.</li>
+          <li>Another 5xx answer gets a second try.</li>
+          <li>404 means that the page does not exist.</li>
+          <li>Another 4xx answer stops the run.</li>
+          <li>Each other answer is good.</li>
+        </ol>
+      </div>
+
+      <h3>The interval</h3>
+      <ul>
+        <li>The interval runs from the start of one request to the start of the next. Today the wait starts after each answer.</li>
+        <li>The default is 1.0 second. For a web site it is never below 0.5 seconds and never below the <code>Crawl-delay</code> of the site.</li>
+        <li>Calculated, not measured: with 0.6 seconds for each answer, 2,000 chapters take about 37 minutes today and about 33 minutes after the change, at a steady rate for the site.</li>
+        <li>Only one run uses a site at a time. A second run stops with a clear message.</li>
+      </ul>
+
+      <h3>robots.txt</h3>
+      <p>The tool reads robots.txt one time for each run and obeys it. The parser of the Python standard library is sufficient. Measured on Python 3.13.15: it handles <code>*</code> in a path, the rule that the longest match wins, and <code>Crawl-delay</code>.</p>
+
+      <h3>Not used</h3>
+      <ul>
+        <li><strong>Parallel requests.</strong> The interval sets the speed. A second connection gives no gain and doubles the load on the site. <span class="tag never">not used</span></li>
+        <li><strong>A browser, or a client that pretends to be a browser.</strong> Step 3 gives the reasons. <span class="tag never">not used</span></li>
+      </ul>
+
+      <div class="call">
+        <span class="block-label">Your call</span>
+        <p>The tool names itself <code>lightnovel-get/0.1.0</code> to each site. A good habit is to add the address of the project, so that a site owner can find you. Your repository is public, so that address shows your GitHub name. The plan keeps the name as it is. Tell me if you want the address in it.</p>
+      </div>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back">Back</button>
+        <button class="btn primary" type="button" data-go="next">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" id="step-9">
+      <p class="eyebrow">Step 9 of 12 · about 4 min</p>
+      <h2>One part runs the download, and the terminal listens</h2>
+<p class="lead">Now the full run, from the address to the book, with each part in its place.</p>
+
+      <div class="today">
+        <span class="block-label">Today, in your code</span>
+        <p><code>_download</code> builds the Rich progress bar in the same loop that gets the chapters (<code>cli.py:305-326</code>). The rule for a stop, the file name and the command to copy are in <code>_run</code> (<code>cli.py:135-170</code>). Thus a test, or a second kind of output, cannot follow a run.</p>
+      </div>
+
+      <div class="pattern-line"><span class="name">Facade</span><span class="tag now">built in PR6</span></div>
+      <p>Two functions hide the parts behind them. <code>open_novel</code> reads the novel. <code>download</code> does the rest. The command line asks its questions between the two.</p>
+      <div class="pattern-line"><span class="name">Observer</span><span class="tag now">built in PR6</span></div>
+      <p>The run says what occurs, and it does not know who listens. Here it is one function that gets each event.</p>
+
+      <figure>
+        <div class="diagram-container"><svg style="min-width:880px" viewBox="0 0 880 696" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="run-title run-desc">
+        <title id="run-title">One run, from the address to the book</title>
+        <desc id="run-desc">The command line opens the novel, asks its questions, and starts the download. The run brings the stored list in step with the site, then for each pending chapter it reads the chapter from the source and stores it at once, and it sends an event to the command line. At the end it writes the book.</desc>
+        <defs>
+          <marker id="run-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="run-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+          <marker id="run-arrow-open" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polyline points="0 0, 8 3, 0 6" fill="none" stroke="#4f5d75" stroke-width="1.2"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- LOOP fragment frame: spans cli.py (x=80) to Store (x=696), inset 24 -->
+        <rect x="56" y="376" width="664" height="144" rx="4" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+
+        <!-- Lifelines: cli.py 80, run.py 328, Source 512, Store 696, epub.py 800 -->
+        <line x1="80" y1="88" x2="80" y2="612" stroke="rgba(45,49,66,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="328" y1="88" x2="328" y2="612" stroke="rgba(45,49,66,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="512" y1="88" x2="512" y2="612" stroke="rgba(45,49,66,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="696" y1="88" x2="696" y2="612" stroke="rgba(45,49,66,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="800" y1="88" x2="800" y2="612" stroke="rgba(45,49,66,0.20)" stroke-width="1" stroke-dasharray="3,3"/>
+
+        <!-- Fragment operator tab and guard -->
+        <rect x="56" y="376" width="40" height="16" rx="2" fill="#f5f5f5" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="76" y="388" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">LOOP</text>
+        <text x="92" y="408" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.04em">[for each PENDING chapter]</text>
+
+        <!-- Activation bars -->
+        <rect x="324" y="120" width="8" height="128" fill="rgba(45,49,66,0.06)" stroke="#4f5d75" stroke-width="0.8"/>
+        <rect x="324" y="320" width="8" height="268" fill="rgba(45,49,66,0.06)" stroke="#4f5d75" stroke-width="0.8"/>
+        <rect x="508" y="152" width="8" height="32" fill="rgba(45,49,66,0.06)" stroke="#4f5d75" stroke-width="0.8"/>
+        <rect x="508" y="432" width="8" height="20" fill="rgba(45,49,66,0.06)" stroke="#4f5d75" stroke-width="0.8"/>
+
+        <!-- Messages -->
+        <!-- 1 cli.py -> run.py -->
+        <line x1="80" y1="120" x2="324" y2="120" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#run-arrow)"/>
+        <!-- 2 run.py -> Source -->
+        <line x1="332" y1="152" x2="508" y2="152" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#run-arrow)"/>
+        <!-- 3 Source -> run.py (return) -->
+        <line x1="508" y1="184" x2="332" y2="184" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#run-arrow)"/>
+        <!-- 4 run.py -> Store -->
+        <line x1="332" y1="216" x2="696" y2="216" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#run-arrow)"/>
+        <!-- 5 run.py -> cli.py (return) -->
+        <line x1="324" y1="248" x2="80" y2="248" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#run-arrow)"/>
+        <!-- 6 cli.py -> run.py -->
+        <line x1="80" y1="320" x2="324" y2="320" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#run-arrow)"/>
+        <!-- 7 run.py -> Store -->
+        <line x1="332" y1="352" x2="696" y2="352" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#run-arrow)"/>
+        <!-- 8 run.py -> Source -->
+        <line x1="332" y1="432" x2="508" y2="432" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#run-arrow)"/>
+        <!-- 9 run.py -> Store (headline) -->
+        <line x1="332" y1="464" x2="696" y2="464" stroke="#bf4520" stroke-width="1.4" marker-end="url(#run-arrow-accent)"/>
+        <!-- 10 run.py -> cli.py (async event) -->
+        <line x1="324" y1="496" x2="80" y2="496" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#run-arrow-open)"/>
+        <!-- 11 run.py -> epub.py -->
+        <line x1="332" y1="556" x2="800" y2="556" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#run-arrow)"/>
+        <!-- 12 run.py -> cli.py (return) -->
+        <line x1="324" y1="588" x2="80" y2="588" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#run-arrow)"/>
+
+        <!-- Message labels (mask 8px above each arrow) -->
+        <rect x="120" y="100" width="164" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="202" y="109" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">open_novel(source, url, ctx)</text>
+
+        <rect x="386" y="132" width="68" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="420" y="141" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">novel(url)</text>
+
+        <rect x="386" y="164" width="68" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="420" y="173" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">Novel, Toc</text>
+
+        <rect x="520" y="196" width="168" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="604" y="205" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">save_novel(novel, total, now)</text>
+
+        <rect x="180" y="228" width="44" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="202" y="237" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">Opened</text>
+
+        <rect x="92" y="300" width="220" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="202" y="309" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">download(opened, selection, path, ctx)</text>
+
+        <rect x="528" y="332" width="152" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="604" y="341" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">sync_toc(placed, complete)</text>
+
+        <rect x="380" y="412" width="80" height="12" rx="2" fill="#f1f1f1"/>
+        <text x="420" y="421" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">chapter(ref)</text>
+
+        <rect x="532" y="444" width="144" height="12" rx="2" fill="#f1f1f1"/>
+        <text x="604" y="453" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">save_body(key, raw, now)</text>
+
+        <rect x="160" y="476" width="84" height="12" rx="2" fill="#f1f1f1"/>
+        <text x="202" y="485" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">ChapterStored</text>
+
+        <rect x="536" y="536" width="136" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="604" y="545" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">write_epub(book, path)</text>
+
+        <rect x="164" y="568" width="76" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="202" y="577" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NovelResult</text>
+
+        <!-- Annotation callout between message 5 and message 6 -->
+        <path d="M 108 280 L 84 280" fill="none" stroke="rgba(45,49,66,0.40)" stroke-width="1" stroke-dasharray="4,3"/>
+        <circle cx="80" cy="280" r="2" fill="#2d3142"/>
+        <text x="112" y="284" fill="#2d3142" font-size="14" font-style="italic" font-family="'Instrument Serif', serif">the questions come here</text>
+
+        <!-- Actor boxes -->
+        <rect x="40" y="40" width="80" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="40" y="40" width="80" height="48" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+        <text x="80" y="68" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">cli.py</text>
+
+        <rect x="288" y="40" width="80" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="288" y="40" width="80" height="48" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="328" y="68" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">run.py</text>
+
+        <rect x="472" y="40" width="80" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="472" y="40" width="80" height="48" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <text x="512" y="68" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Source</text>
+
+        <rect x="656" y="40" width="80" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="656" y="40" width="80" height="48" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <text x="696" y="68" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Store</text>
+
+        <rect x="760" y="40" width="80" height="48" rx="6" fill="#f5f5f5"/>
+        <rect x="760" y="40" width="80" height="48" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="800" y="68" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">epub.py</text>
+
+        <!-- Legend strip -->
+        <line x1="40" y1="636" x2="840" y2="636" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="40" y="660" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.18em">LEGEND</text>
+
+        <line x1="128" y1="657" x2="156" y2="657" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#run-arrow)"/>
+        <text x="164" y="660" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Call</text>
+
+        <line x1="248" y1="657" x2="276" y2="657" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#run-arrow)"/>
+        <text x="284" y="660" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Return</text>
+
+        <line x1="368" y1="657" x2="396" y2="657" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#run-arrow-open)"/>
+        <text x="404" y="660" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Async event</text>
+
+        <line x1="508" y1="657" x2="536" y2="657" stroke="#bf4520" stroke-width="1.4" marker-end="url(#run-arrow-accent)"/>
+        <text x="544" y="660" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Headline</text>
+      </svg></div>
+        <figcaption>One run. The call <code>save_body</code> in the loop is the line that ends lost work: the chapter is on disk before the next request starts. The store calls are shortened here. Each one also takes the id of the novel.</figcaption>
+      </figure>
+
+      <div class="answer">
+        <span class="block-label">The rules of a run</span>
+        <ul>
+          <li><strong>A network failure stops the run.</strong> The stored chapters stay, the book is written, and the message tells you to type the same command again.</li>
+          <li><strong>A broken page does not stop the run.</strong> A chapter page that does not exist, or has no text, gets a short note in its place in the book. Five such pages in a row stop the run, because the layout of the site has probably changed.</li>
+          <li><strong>Ctrl-C stops at once.</strong> Only the chapter in flight is lost.</li>
+          <li><strong>The tool does not replace a file that it did not write.</strong> It asks you first. With no terminal it stops before the download.</li>
+          <li><strong>A book does not get smaller.</strong> A stored chapter stays in the book, also when the site removes it.</li>
+        </ul>
+      </div>
+
+      <h3>The events</h3>
+      <p>The run emits seven kinds of events: the novel is ready, a list page is read, a chapter is stored, a chapter failed, the tool waits, a warning, and the book is saved. <code>ConsoleSink</code> in <code>cli.py</code> shows them with Rich. A test puts them in a list.</p>
+
+      <h3>Not used</h3>
+      <ul>
+        <li><strong>An event bus.</strong> One listener exists. One function call is sufficient. <span class="tag never">not used</span></li>
+        <li><strong>Command objects.</strong> No action is queued or undone. A verb calls a function. <span class="tag never">not used</span></li>
+        <li><strong>A singleton.</strong> The store and the client go to the run in one <code>Context</code> value, so a test gives its own. <span class="tag never">not used</span></li>
+      </ul>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back">Back</button>
+        <button class="btn primary" type="button" data-go="next">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" id="step-10">
+      <p class="eyebrow">Step 10 of 12 · about 4 min</p>
+      <h2>The book is planned first and written second</h2>
+<p class="lead">Each chapter is in the store. Now the tool makes the book, and it makes the same book again after each run.</p>
+
+      <div class="today">
+        <span class="block-label">Today, in your code</span>
+        <p><code>write_epub(novel, chapters, cover, path)</code> (<code>epub.py:29-88</code>) decides the content and writes the file in one step.</p>
+        <p><strong>Measured: the file has no compression.</strong> EbookLib 0.21 makes each entry of the ZIP file from a bare <code>ZipInfo</code>, and that type stores with no compression. A test book of 2,000 chapters is 55.4 MB. With compression it is 26.4 MB. EPUBCheck 5.4.0 reports no error for both files.</p>
+        <p><strong>Reproduced by a review agent:</strong> one control character in a chapter title makes the write fail after the full download, and each chapter is lost.</p>
+      </div>
+
+      <div class="pattern-line"><span class="name">Builder</span><span class="tag now">built in PR2 and PR6</span></div>
+      <p>One step decides what the thing has in it. A second step makes the thing. Here the first step is a pure function, so a test can examine a book with no file.</p>
+
+      <figure>
+        <div class="diagram-container"><svg style="min-width:880px" viewBox="0 0 880 608" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="book-title book-desc">
+        <title id="book-title">The book is planned first and written second</title>
+        <desc id="book-desc">The download function calls plan_book, a pure function that makes a Book value from the stored chapters. A Book is composed of BookChapter values and can have a Cover. write_epub reads the Book and writes the file with a writer that compresses each entry.</desc>
+        <defs>
+          <marker id="book-triangle" markerWidth="16" markerHeight="12" refX="15" refY="6" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 0, 16 6, 0 12" fill="#f5f5f5" stroke="#2d3142" stroke-width="1"/>
+          </marker>
+          <marker id="book-diamond-filled" markerWidth="18" markerHeight="10" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 5, 9 0, 18 5, 9 10" fill="#2d3142"/>
+          </marker>
+          <marker id="book-diamond-hollow" markerWidth="18" markerHeight="10" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+            <polygon points="0 5, 9 0, 18 5, 9 10" fill="#f5f5f5" stroke="#2d3142" stroke-width="1"/>
+          </marker>
+          <marker id="book-open" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M0,0 L9,4 L0,8" fill="none" stroke="#4f5d75" stroke-width="1"/>
+          </marker>
+          <marker id="book-open-accent" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+            <path d="M0,0 L9,4 L0,8" fill="none" stroke="#bf4520" stroke-width="1"/>
+          </marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- Relationships (drawn before boxes) -->
+        <!-- run.download calls plan_book -->
+        <path d="M 120,224 V 98 Q 120,90 128,90 H 256" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#book-open)"/>
+        <!-- run.download calls write_epub -->
+        <path d="M 120,324 V 460 Q 120,468 128,468 H 332" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#book-open)"/>
+        <!-- plan_book makes Book (accent) -->
+        <line x1="416" y1="140" x2="416" y2="204" stroke="#bf4520" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#book-open-accent)"/>
+        <!-- write_epub reads Book -->
+        <line x1="416" y1="428" x2="416" y2="364" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#book-open)"/>
+        <!-- write_epub uses _DeflatedWriter -->
+        <line x1="500" y1="468" x2="672" y2="468" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#book-open)"/>
+        <!-- Book composed of BookChapter -->
+        <line x1="536" y1="256" x2="672" y2="256" stroke="#4f5d75" stroke-width="1" marker-start="url(#book-diamond-filled)"/>
+        <!-- Book has a Cover -->
+        <line x1="536" y1="312" x2="672" y2="312" stroke="#4f5d75" stroke-width="1" marker-start="url(#book-diamond-hollow)"/>
+
+        <!-- Relationship labels -->
+        <rect x="168" y="72" width="48" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="192" y="81" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CALLS</text>
+        <rect x="204" y="450" width="48" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="228" y="459" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CALLS</text>
+        <rect x="424" y="166" width="48" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="448" y="175" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">MAKES</text>
+        <rect x="424" y="390" width="48" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="448" y="399" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">READS</text>
+        <rect x="564" y="450" width="44" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="586" y="459" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">USES</text>
+
+        <!-- Multiplicities: composition -->
+        <rect x="548" y="236" width="16" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="556" y="245" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">1</text>
+        <rect x="628" y="236" width="32" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="644" y="245" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">1..*</text>
+        <!-- Multiplicities: aggregation -->
+        <rect x="548" y="320" width="16" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="556" y="329" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">1</text>
+        <rect x="628" y="320" width="32" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="644" y="329" fill="#2d3142" font-size="8" font-weight="600" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">0..1</text>
+
+        <!-- Class: run.download -->
+        <rect x="40" y="224" width="160" height="100" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="40" y1="264" x2="200" y2="264" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="120" y="240" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«function»</text>
+        <text x="120" y="256" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">run.download</text>
+        <text x="56" y="284" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ download(opened,</text>
+        <text x="68" y="304" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">selection, path, ctx)</text>
+
+        <!-- Class: plan_book (focal) -->
+        <rect x="256" y="40" width="320" height="100" rx="6" fill="#f5f5f5"/>
+        <rect x="256" y="40" width="320" height="100" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <line x1="256" y1="80" x2="576" y2="80" stroke="rgba(191,69,32,0.40)" stroke-width="1"/>
+        <text x="416" y="56" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«pure function»</text>
+        <text x="416" y="72" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">plan_book</text>
+        <text x="272" y="100" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ plan_book(record, rows, cleaned, selection, cover)</text>
+        <text x="284" y="120" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">returns Book | None</text>
+
+        <!-- Class: Book -->
+        <rect x="296" y="204" width="240" height="160" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="296" y1="244" x2="536" y2="244" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="416" y="228" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Book</text>
+        <text x="312" y="264" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ identifier: str</text>
+        <text x="312" y="284" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ title: str</text>
+        <text x="312" y="304" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ chapters: tuple[BookChapter, ...]</text>
+        <text x="312" y="324" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ cover: Cover | None</text>
+        <text x="312" y="344" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ total: int</text>
+
+        <!-- Class: BookChapter -->
+        <rect x="672" y="152" width="168" height="120" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="672" y1="192" x2="840" y2="192" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="756" y="176" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">BookChapter</text>
+        <text x="688" y="212" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ file_name: str</text>
+        <text x="688" y="232" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ title: str</text>
+        <text x="688" y="252" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ body: str</text>
+
+        <!-- Class: Cover -->
+        <rect x="672" y="296" width="168" height="100" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="672" y1="336" x2="840" y2="336" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="756" y="320" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">Cover</text>
+        <text x="688" y="356" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ data: bytes</text>
+        <text x="688" y="376" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ media_type: str</text>
+
+        <!-- Class: write_epub -->
+        <rect x="332" y="428" width="168" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="332" y1="468" x2="500" y2="468" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="416" y="444" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«function»</text>
+        <text x="416" y="460" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">write_epub</text>
+        <text x="348" y="488" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ write_epub(book, path)</text>
+
+        <!-- Class: _DeflatedWriter -->
+        <rect x="672" y="428" width="168" height="80" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <line x1="672" y1="468" x2="840" y2="468" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="756" y="444" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">«extends EpubWriter»</text>
+        <text x="756" y="460" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', system-ui, sans-serif" text-anchor="middle">_DeflatedWriter</text>
+        <text x="688" y="488" fill="#2d3142" font-size="9" font-family="'Geist Mono', ui-monospace, monospace">+ zipinfo(name): ZipInfo</text>
+
+        <!-- Legend: relationship vocabulary -->
+        <line x1="40" y1="548" x2="840" y2="548" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="40" y="564" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.18em">LEGEND · RELATIONSHIPS</text>
+
+        <line x1="40" y1="580" x2="68" y2="580" stroke="#2d3142" stroke-width="1" marker-end="url(#book-triangle)"/>
+        <text x="76" y="583" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Inheritance</text>
+
+        <line x1="160" y1="580" x2="188" y2="580" stroke="#2d3142" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#book-triangle)"/>
+        <text x="196" y="583" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Realization</text>
+
+        <line x1="280" y1="580" x2="308" y2="580" stroke="#2d3142" stroke-width="1" marker-start="url(#book-diamond-filled)"/>
+        <text x="316" y="583" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Composition · owns</text>
+
+        <line x1="436" y1="580" x2="464" y2="580" stroke="#2d3142" stroke-width="1" marker-start="url(#book-diamond-hollow)"/>
+        <text x="472" y="583" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Aggregation · has</text>
+
+        <line x1="588" y1="580" x2="616" y2="580" stroke="#4f5d75" stroke-width="1" marker-end="url(#book-open)"/>
+        <text x="624" y="583" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Association</text>
+
+        <line x1="708" y1="580" x2="736" y2="580" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#book-open)"/>
+        <text x="744" y="583" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Dependency · uses</text>
+      </svg></div>
+        <figcaption><code>plan_book</code> makes a <code>Book</code> value from the stored chapters. <code>write_epub</code> writes that value and decides no content.</figcaption>
+      </figure>
+
+      <div class="answer">
+        <span class="block-label">What changes</span>
+        <ul>
+          <li><strong>Compression.</strong> A small subclass of the EbookLib writer sets it. That is about 10 lines.</li>
+          <li><strong>Safe text.</strong> Each title and each chapter passes a function that removes the characters that XML forbids.</li>
+          <li><strong>One file, one path.</strong> The name comes from what you asked for, not from the progress. KOReader keeps your place by the file path, as a research agent read in its documentation, so the path does not change.</li>
+          <li><strong>Stable chapter files.</strong> Each chapter gets a number when the tool first sees it, and its file in the book keeps that number.</li>
+          <li><strong>No needless write.</strong> When no chapter is new, the tool does not write the file again.</li>
+        </ul>
+      </div>
+
+      <h3>Not built now</h3>
+      <ul>
+        <li><strong>An own EPUB writer.</strong> Two of three designers wanted it. It is about 300 lines (an estimate) for no gain that you see today. It becomes correct when EbookLib breaks the subclass, when a book must split into volumes, or when images need it. <span class="tag later">later</span></li>
+        <li><strong>A second output format.</strong> The <code>Book</code> value is ready for it. <span class="tag later">later</span></li>
+        <li><strong>Images in chapters.</strong> The store keeps the page part as the site sent it, so images can come later with no new download of the text. <span class="tag later">later</span></li>
+      </ul>
+
+      <div class="call">
+        <span class="block-label">Your call</span>
+        <p>Which reader do you use? A research agent read that Send to Kindle, Apple Books and the standard Kobo software treat a replaced file as a new book. For those, a second file with only the new chapters is better. The plan builds the one file that grows, and that second form is the next step if you need it.</p>
+      </div>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back">Back</button>
+        <button class="btn primary" type="button" data-go="next">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" id="step-11">
+      <p class="eyebrow">Step 11 of 12 · about 3 min</p>
+      <h2>Agents build the change as nine small pull requests</h2>
+<p class="lead">The design is one thing. The order of the work is a second thing. Each pull request is small, and each one ends in a check. The table comes from the same data as the plan for the agents, so the two cannot differ.</p>
+
+      <figure>
+        <div class="diagram-container"><svg style="min-width:880px" viewBox="0 0 880 524" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="order-title order-desc">
+        <title id="order-title">The build order of nine pull requests</title>
+        <desc id="order-desc">Nine pull requests in seven build steps. The first one prepares the test site. Two pairs can be built at the same time. The sixth pull request is the one that ends lost work.</desc>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- Step gridlines -->
+        <line x1="176" y1="40" x2="176" y2="432" stroke="rgba(45,49,66,0.08)" stroke-width="0.8"/>
+        <line x1="272" y1="40" x2="272" y2="432" stroke="rgba(45,49,66,0.08)" stroke-width="0.8"/>
+        <line x1="368" y1="40" x2="368" y2="432" stroke="rgba(45,49,66,0.08)" stroke-width="0.8"/>
+        <line x1="464" y1="40" x2="464" y2="432" stroke="rgba(45,49,66,0.08)" stroke-width="0.8"/>
+        <line x1="560" y1="40" x2="560" y2="432" stroke="rgba(45,49,66,0.08)" stroke-width="0.8"/>
+        <line x1="656" y1="40" x2="656" y2="432" stroke="rgba(45,49,66,0.08)" stroke-width="0.8"/>
+        <line x1="752" y1="40" x2="752" y2="432" stroke="rgba(45,49,66,0.08)" stroke-width="0.8"/>
+
+        <!-- Axis header line and left divider -->
+        <line x1="80" y1="64" x2="752" y2="64" stroke="rgba(45,49,66,0.20)" stroke-width="0.8"/>
+        <line x1="80" y1="40" x2="80" y2="432" stroke="rgba(45,49,66,0.20)" stroke-width="0.8"/>
+
+        <!-- Step ticks -->
+        <text x="128" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">STEP 1</text>
+        <text x="224" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">STEP 2</text>
+        <text x="320" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">STEP 3</text>
+        <text x="416" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">STEP 4</text>
+        <text x="512" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">STEP 5</text>
+        <text x="608" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">STEP 6</text>
+        <text x="704" y="56" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.14em">STEP 7</text>
+
+        <!-- Row 1 y=72: PR1, step 1, inside -->
+        <text x="40" y="97" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif">PR1</text>
+        <rect x="84" y="80" width="88" height="24" rx="4" fill="#f5f5f5"/>
+        <rect x="84" y="80" width="88" height="24" rx="4" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="180" y="97" fill="#4f5d75" font-size="10" font-weight="600" font-family="'Geist', system-ui, sans-serif">Test site and checks</text>
+
+        <!-- Row 2 y=112: PR2, step 2, visible -->
+        <text x="40" y="137" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif">PR2</text>
+        <rect x="180" y="120" width="88" height="24" rx="4" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="276" y="137" fill="#2d3142" font-size="10" font-weight="600" font-family="'Geist', system-ui, sans-serif">Compress the EPUB</text>
+
+        <!-- Row 3 y=152: PR3, step 2, visible -->
+        <text x="40" y="177" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif">PR3</text>
+        <rect x="180" y="160" width="88" height="24" rx="4" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="276" y="177" fill="#2d3142" font-size="10" font-weight="600" font-family="'Geist', system-ui, sans-serif">Polite fetch</text>
+
+        <!-- Row 4 y=192: PR4, step 3, inside -->
+        <text x="40" y="217" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif">PR4</text>
+        <rect x="276" y="200" width="88" height="24" rx="4" fill="#f5f5f5"/>
+        <rect x="276" y="200" width="88" height="24" rx="4" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="372" y="217" fill="#4f5d75" font-size="10" font-weight="600" font-family="'Geist', system-ui, sans-serif">Keys and source split</text>
+
+        <!-- Row 5 y=232: PR5, step 4, inside -->
+        <text x="40" y="257" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif">PR5</text>
+        <rect x="372" y="240" width="88" height="24" rx="4" fill="#f5f5f5"/>
+        <rect x="372" y="240" width="88" height="24" rx="4" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="468" y="257" fill="#4f5d75" font-size="10" font-weight="600" font-family="'Geist', system-ui, sans-serif">Library store</text>
+
+        <!-- Row 6 y=272: PR7, step 4, inside -->
+        <text x="40" y="297" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif">PR7</text>
+        <rect x="372" y="280" width="88" height="24" rx="4" fill="#f5f5f5"/>
+        <rect x="372" y="280" width="88" height="24" rx="4" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="468" y="297" fill="#4f5d75" font-size="10" font-weight="600" font-family="'Geist', system-ui, sans-serif">Site search</text>
+
+        <!-- Row 7 y=312: PR6, step 5, visible, FOCAL -->
+        <text x="40" y="337" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif">PR6</text>
+        <rect x="468" y="320" width="88" height="24" rx="4" fill="#f5f5f5"/>
+        <rect x="468" y="320" width="88" height="24" rx="4" fill="rgba(191,69,32,0.12)" stroke="#bf4520" stroke-width="1"/>
+        <text x="564" y="337" fill="#bf4520" font-size="10" font-weight="600" font-family="'Geist', system-ui, sans-serif">Store each chapter</text>
+
+        <!-- Row 8 y=352: PR8, step 6, visible -->
+        <text x="40" y="377" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif">PR8</text>
+        <rect x="564" y="360" width="88" height="24" rx="4" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="660" y="377" fill="#2d3142" font-size="10" font-weight="600" font-family="'Geist', system-ui, sans-serif">Find by name</text>
+
+        <!-- Row 9 y=392: PR9, step 7, visible -->
+        <text x="40" y="417" fill="#2d3142" font-size="11" font-weight="600" font-family="'Geist', system-ui, sans-serif">PR9</text>
+        <rect x="660" y="400" width="88" height="24" rx="4" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="756" y="417" fill="#2d3142" font-size="10" font-weight="600" font-family="'Geist', system-ui, sans-serif">The verbs</text>
+
+        <!-- Legend -->
+        <line x1="40" y1="452" x2="840" y2="452" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="40" y="479" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text>
+
+        <rect x="120" y="470" width="20" height="12" rx="3" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+        <text x="148" y="479" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">You see a change</text>
+
+        <rect x="268" y="470" width="20" height="12" rx="3" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="296" y="479" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Inside only</text>
+
+        <rect x="388" y="470" width="20" height="12" rx="3" fill="rgba(191,69,32,0.12)" stroke="#bf4520" stroke-width="1"/>
+        <text x="416" y="479" fill="#4f5d75" font-size="8.5" font-family="'Geist', system-ui, sans-serif">Ends lost work</text>
+      </svg></div>
+        <figcaption>Nine pull requests in seven steps. Two pull requests in one step can be built at the same time. PR6 is the one that ends lost work.</figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Id</th><th>What it does</th><th>Files</th><th>What you see</th><th>The check at its end</th></tr></thead>
+          <tbody>
+            <tr><th>PR1</th><td>Add a local test site and the checks</td><td><code>.github/workflows/ci.yml</code> (new), <code>pyproject.toml</code>, <code>uv.lock</code>, <code>epub.py</code>, and 8 test files</td><td>No change</td><td>The 105 tests of today pass. EPUBCheck reports no error for a small book.</td></tr>
+            <tr><th>PR2</th><td>Compress the EPUB and make its text safe</td><td><code>model.py</code>, <code>epub.py</code>, <code>cli.py</code>, <code>README.md</code>, and 4 test files</td><td>A book file of about half the size</td><td>The book of 2,000 test chapters is at most 60 percent of its size before. EPUBCheck reports no error.</td></tr>
+            <tr><th>PR3</th><td>Fetch with an interval, robots.txt and a clear stop</td><td><code>fetch.py</code>, <code>cli.py</code>, <code>pyproject.toml</code>, <code>uv.lock</code>, <code>README.md</code>, and 3 test files</td><td>A steady rate, and a clear message at a check or a login page</td><td>With a 1 second interval, one chapter takes between 0.98 and 1.05 seconds. A challenge page gets 1 request, not 4.</td></tr>
+            <tr><th>PR4</th><td>Give each chapter a key and split the source interface</td><td><code>model.py</code>, <code>sources/__init__.py</code>, <code>sources/novelfull.py</code>, <code>toc.py</code> (new), <code>cli.py</code>, and 4 test files</td><td>No change</td><td>A download of 120 test chapters sends 125 requests, not 127, and gives the same book.</td></tr>
+            <tr><th>PR5</th><td>Add the library store</td><td><code>store.py</code> (new), <code>toc.py</code>, <code>model.py</code>, and 3 test files</td><td>No change</td><td>A kill during 2,000 writes leaves each stored chapter complete. One write takes under 20 ms.</td></tr>
+            <tr><th>PR6</th><td>Store each chapter when it arrives</td><td><code>run.py</code> (new), <code>epub.py</code>, <code>fetch.py</code>, <code>cli.py</code>, <code>README.md</code>, and 6 test files</td><td>No part files. The same command continues</td><td>A kill at chapter 60 of 120, then the same command: no chapter is requested two times, and the book has 120 chapters.</td></tr>
+            <tr><th>PR7</th><td>Search a site for a name</td><td><code>sources/__init__.py</code>, <code>sources/novelfull.py</code>, <code>lookup.py</code> (new), and 4 test files</td><td>No change</td><td>One search sends 1 request, and it finds both lantern novels on the test site.</td></tr>
+            <tr><th>PR8</th><td>Find a novel by its name</td><td><code>lookup.py</code>, <code>cli.py</code>, <code>sources/__init__.py</code>, <code>sources/novelfull.py</code>, <code>README.md</code>, and 3 test files</td><td>A name with no quotes, and a question when two novels match</td><td>An exact title needs at most 4 requests before the first chapter. A misspelled title needs at most 6.</td></tr>
+            <tr><th>PR9</th><td>Add the verbs update, library and forget</td><td><code>cli.py</code>, <code>run.py</code>, <code>README.md</code>, and 3 test files</td><td>New chapters for each novel with one command</td><td>An update of 2 novels with nothing new sends at most 5 requests. The library table sends none.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="answer">
+        <span class="block-label">The plan for the agents</span>
+        <p>The file <code>docs/plan.md</code> is the plan that agents execute. For each pull request it gives the files, the build steps with exact names, the tests, ten checks of the real command on the local test site, one measured number, and the rule for the merge. Its last appendix holds each name and each signature, so that two agents cannot use two names for one thing.</p>
+        <p>No agent merges a pull request. You land each one.</p>
+      </div>
+
+      <h3>Three limits for the agents</h3>
+      <ul>
+        <li>No agent and no test sends a request to a real site. PR1 builds the local site for that purpose.</li>
+        <li>No agent writes code that passes a bot check, a login page or a locked chapter.</li>
+        <li>Each agent uses Opus 5.5 at high effort, as you said on 2026-12-04.</li>
+      </ul>
+
+      <div class="call">
+        <span class="block-label">Before the agents start</span>
+        <p>On 2026-12-06 you chose the branch <code>novelfull-cli</code> as the base for the agents. The branch <code>main</code> on GitHub still has the scripts from 2023, and the plan does not use it.</p>
+        <p>The agents need the two files <code>docs/design.html</code> and <code>docs/plan.md</code> on <code>novelfull-cli</code> on GitHub. The plan stops at its first step until they are there. Then it waits for your go.</p>
+      </div>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back">Back</button>
+        <button class="btn primary" type="button" data-go="next">Continue</button>
+      </div>
+    </section>
+
+    <section class="step" id="step-12">
+      <p class="eyebrow">Step 12 of 12 · about 3 min</p>
+      <h2>What you now know, and what only you can decide</h2>
+<ul>
+        <li>The tool can read five sites with plain requests, and wuxiaworld.com for free chapters. It cannot make a book from Fenrir Realm, because that site protects its chapter text.</li>
+        <li>The download needs neither Scrapy nor Selenium. The form of the page decides the client, and each readable site gives HTML or data to a plain request.</li>
+        <li>Your code has four patterns already: Strategy, Adapter, Registry and Value object. The plan adds seven: Tagged union, Policy as a pure function, Repository, State machine, Builder, Facade and Observer.</li>
+        <li>The store is the base of the three things that you asked for. A stop is safe, the same command continues, and new chapters need one command.</li>
+        <li>The plan adds no dependency and removes none. It adds one file on your disk, the library.</li>
+        <li>Agents build the change as nine small pull requests. You land each one.</li>
+      </ul>
+
+      <h3>Your calls</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Question</th><th>What the plan does if you say nothing</th></tr></thead>
+          <tbody>
+            <tr><th>Which site is the second source?</th><td>None. The plan builds what each second site needs and stops there. The five candidates are in step 2.</td></tr>
+            <tr><th>Verbs or flags?</th><td>Verbs: <code>update</code>, <code>library</code>, <code>forget</code>. The alternative is <code>--update</code>, <code>--list</code>, <code>--forget</code>. A novel whose name is one of the verb words needs <code>lightnovel-get get NAME</code>.</td></tr>
+            <tr><th>Which reader do you use?</th><td>One book file that grows. A file with only the new chapters comes next if your reader needs it.</td></tr>
+            <tr><th>Is 1.0 second between requests correct for you?</th><td>Yes. Today it is 0.5 seconds after each answer, which is about the same speed. <code>--delay</code> stays, with 0.5 seconds as the least value for a web site.</td></tr>
+            <tr><th>The project address in the User-Agent?</th><td>No. The name stays <code>lightnovel-get/0.1.0</code>.</td></tr>
+            <tr><th>Where do books go?</th><td>The current folder for a new novel, as today. After that, the tool writes to the path that it remembers. <code>-o</code> changes it.</td></tr>
+            <tr><th>The base branch</th><td>Decided on 2026-12-06. The agents use <code>novelfull-cli</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>What is not verified</h3>
+      <ul>
+        <li>The real response time of novelfull.com. The time estimates use 1 second for each chapter.</li>
+        <li>How your reader treats a book file that is replaced at the same path. The design keeps the path and the chapter file names stable, which helps KOReader. No other reader was examined for this point.</li>
+        <li>The request counts in step 7. They come from a check of the design on paper. The plan makes each one a test.</li>
+        <li>The cost of the clean step, 1.9 seconds for 2,276 chapters. A design agent measured it, and I did not repeat it.</li>
+        <li>My statement on where Scrapy is the correct tool. It is a conclusion from its documentation.</li>
+      </ul>
+
+      <div class="check">
+        <span class="block-label">How I made this page</span>
+        <p>Ten research agents read the sources and measured 14 sites with the tool's own client. Three designers and three reviewers worked on the design. Nine agents drew the diagrams. I measured the EPUB size, the memory, the checks and the package counts on your machine. A number that a decision depends on says in its sentence if it is measured, calculated or an estimate.</p>
+        <p>This page is a design document, not a lesson. It has no quiz. It follows your reading rules in the other points: one step on the screen, the reason before the name, and one figure for each idea.</p>
+      </div>
+
+      <p>The next file to read is <code>docs/plan.md</code>, if you want to see the exact steps for the agents.</p>
+      <div class="step-nav">
+        <button class="btn" type="button" data-go="back">Back</button>
+        <button class="btn primary" type="button" disabled>Continue</button>
+      </div>
+    </section>
+  </main>
+</div>
+<script>
+(function () {
+  var root = document.documentElement;
+  var steps = [].slice.call(document.querySelectorAll('.step'));
+  if (!steps.length) return;
+  root.classList.add('js');
+  var links = [].slice.call(document.querySelectorAll('.map a'));
+  var bar = document.querySelector('.progress span');
+  var label = document.querySelector('.progress-label');
+  var toggle = document.querySelector('.show-all');
+  var mapWrap = document.querySelector('.map-wrap');
+  var KEY = 'lightnovel-get-design-seen';
+  var seen = [];
+  var current = 0;
+  try { seen = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (error) { seen = []; }
+  if (window.matchMedia('(max-width: 1000px)').matches) mapWrap.removeAttribute('open');
+
+  function indexFromHash() {
+    for (var i = 0; i < steps.length; i++) {
+      if ('#' + steps[i].id === location.hash) return i;
+    }
+    return -1;
+  }
+  function paint() {
+    steps.forEach(function (step, n) { step.classList.toggle('is-current', n === current); });
+    links.forEach(function (link, n) {
+      if (n === current) link.setAttribute('aria-current', 'step');
+      else link.removeAttribute('aria-current');
+      link.classList.toggle('is-seen', seen.indexOf(steps[n].id) !== -1);
+    });
+    bar.style.width = ((current + 1) / steps.length * 100) + '%';
+    label.textContent = 'Step ' + (current + 1) + ' of ' + steps.length;
+  }
+  function markSeen(id) {
+    if (seen.indexOf(id) !== -1) return;
+    seen.push(id);
+    try { localStorage.setItem(KEY, JSON.stringify(seen)); } catch (error) { /* the page works without storage */ }
+  }
+  function show(index, moveFocus) {
+    var next = Math.max(0, Math.min(steps.length - 1, index));
+    if (next > current) markSeen(steps[current].id);
+    current = next;
+    paint();
+    if (root.classList.contains('all')) return;
+    window.scrollTo(0, 0);
+    if (moveFocus) {
+      var heading = steps[current].querySelector('h2');
+      heading.setAttribute('tabindex', '-1');
+      heading.focus({ preventScroll: true });
+    }
+  }
+  function go(index) {
+    var target = Math.max(0, Math.min(steps.length - 1, index));
+    if ('#' + steps[target].id === location.hash) show(target, true);
+    else location.hash = steps[target].id;
+  }
+
+  document.addEventListener('click', function (event) {
+    var button = event.target.closest('[data-go]');
+    if (!button) return;
+    go(current + (button.getAttribute('data-go') === 'next' ? 1 : -1));
+  });
+  window.addEventListener('hashchange', function () {
+    var index = indexFromHash();
+    if (index !== -1) show(index, true);
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (root.classList.contains('all')) return;
+    var tag = event.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (event.target.closest && event.target.closest('.diagram-container, .table-wrap')) return;
+    if (event.key === 'ArrowRight') go(current + 1);
+    if (event.key === 'ArrowLeft') go(current - 1);
+  });
+  toggle.addEventListener('click', function () {
+    var all = root.classList.toggle('all');
+    toggle.textContent = all ? 'Show one step at a time' : 'Show all steps on one page';
+    if (all) steps[current].scrollIntoView();
+    else show(current, false);
+  });
+
+  var first = indexFromHash();
+  show(first === -1 ? 0 : first, false);
+})();
+</script>
+</body>
+</html>
