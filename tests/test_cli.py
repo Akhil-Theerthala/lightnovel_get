@@ -582,14 +582,21 @@ def test_a_robots_rule_for_the_cover_gives_a_book_with_no_cover(
     assert len(chapter_documents(tmp_path / "brass.epub")) == 3
 
 
+@pytest.mark.parametrize("second_host", ["other port", "other scheme", "redirect"])
 def test_a_bot_check_for_a_cover_on_a_second_host_gives_a_book_with_no_cover(
-    tmp_path, serve, closed_port_url, capsys
+    tmp_path, serve, closed_port_url, capsys, second_host
 ):
     server = serve(CHALLENGE)
-    novel = a_novel(
-        url=closed_port_url + "/dust-and-brass",
-        cover_url=server.url + "/covers/brass.png",
-    )
+    novel_url = {
+        "other port": closed_port_url,
+        "other scheme": server.url.replace("http://", "https://"),
+        "redirect": "",
+    }[second_host]
+    cover_url = server.url + "/covers/brass.png"
+    if second_host == "redirect":
+        novel_host = serve(Reply(status=302, headers={"Location": cover_url}))
+        novel_url, cover_url = novel_host.url, novel_host.url + "/brass.png"
+    novel = a_novel(url=novel_url + "/dust-and-brass", cover_url=cover_url)
     source = FakeSource(novel)
 
     code = run(
