@@ -19,6 +19,7 @@ from lightnovel_get.fetch import (
     Waiting,
     classify,
     parse_retry_after,
+    same_origin,
 )
 
 
@@ -483,7 +484,7 @@ def test_each_host_has_its_own_robots_txt_and_interval(serve):
 
     assert first.paths == ["/robots.txt", "/a", "/c"]
     assert second.paths == ["/robots.txt"]
-    assert sleeps == [1.0, 1.0]
+    assert sleeps == [1.0, 1.0, 1.0]
 
 
 def robots(text: str) -> Reply:
@@ -814,7 +815,7 @@ def test_a_redirect_to_a_second_host_reads_its_robots_txt_and_interval(serve):
 
     assert first.paths == ["/robots.txt", "/p"]
     assert second.paths == ["/robots.txt", "/x"]
-    assert sleeps == [1.0, 1.0]
+    assert sleeps == [1.0, 1.0, 1.0]
 
 
 def test_a_redirect_to_a_second_host_follows_its_robots_txt(serve):
@@ -909,28 +910,77 @@ def test_a_sixth_robots_txt_redirect_stops(serve):
 
 
 class FakeSession:
-    def __init__(self, *answers: requests.Response | Exception) -> None:
+    def __init__(
+        self, *answers: requests.Response | Exception, clock: FakeClock | None = None
+    ) -> None:
         self.answers = list(answers)
+        self.clock = clock or FakeClock()
         self.urls: list[str] = []
+        self.starts: list[tuple[float, str]] = []
         self.headers: dict[str, str] = {}
 
     def get(self, url: str, timeout: float, allow_redirects: bool) -> requests.Response:
         self.urls.append(url)
+        self.starts.append((self.clock(), url))
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
 
-def answer(status: int = 200, body: bytes = b"") -> requests.Response:
+def answer(
+    status: int = 200, body: bytes = b"", location: str | None = None
+) -> requests.Response:
     response = requests.Response()
     response.status_code = status
     response._content = body
+    response.encoding = "utf-8"
+    if location is not None:
+        response.headers["Location"] = location
     return response
+
+
+def replaced(*answers: requests.Response, delay: float) -> tuple[Fetcher, FakeSession]:
+    clock = FakeClock()
+    fetcher, _ = quiet_fetcher(delay=delay, clock=clock)
+    session = FakeSession(*answers, clock=clock)
+    fetcher._session = session  # type: ignore[assignment]
+    return fetcher, session
 
 
 def port_of(server: FixtureServer) -> str:
     return server.url.rsplit(":", 1)[1]
+
+
+def test_the_tool_and_the_client_read_one_host_from_an_address_with_a_backslash(
+    serve, novel_test
+):
+    target = serve(Reply(body=b"x"))
+    start = serve(moved(f"http://evil.test:{port_of(target)}\\@127.0.0.1/x"))
+    fetcher, sleeps = quiet_fetcher(delay=0.1)
+
+    assert fetcher.text(f"http://evil.test:{port_of(start)}/a") == "x"
+
+    assert set(novel_test) == {"evil.test"}
+    assert target.paths == ["/robots.txt", "/%5C@127.0.0.1/x"]
+    assert sleeps == [0.5, 0.5, 0.5]
+
+    def respond(path: str) -> Reply:
+        if path == "/robots.txt":
+            return Reply(status=404)
+        if path == "/a":
+            return moved(f"http://127.0.0.1:{port_of(local)}\\@evil.test/x")
+        return Reply(body=b"y")
+
+    novel_test.clear()
+    local = FixtureServer(respond).start()
+    try:
+        assert fetcher.text(local.url + "/a") == "y"
+    finally:
+        local.close()
+
+    assert set(novel_test) == {"127.0.0.1"}
+    assert local.paths == ["/robots.txt", "/a", "/%5C@evil.test/x"]
 
 
 def test_an_ipv6_address_of_this_machine_passes_the_check(monkeypatch):
@@ -1113,3 +1163,69 @@ def test_each_hostile_location_gives_a_fetch_error_or_an_answer(
         assert fetcher.content(start.url + "/a") == b"z"
     except FetchError:
         pass
+
+
+def test_a_redirect_from_http_to_https_on_one_host_waits_the_interval():
+    fetcher, session = replaced(
+        answer(404),
+        answer(301, location="https://novel.test/a"),
+        answer(404),
+        answer(body=b"a"),
+        delay=1.0,
+    )
+
+    assert fetcher.content("http://novel.test/a") == b"a"
+
+    assert session.starts == [
+        (0.0, "http://novel.test/robots.txt"),
+        (1.0, "http://novel.test/a"),
+        (2.0, "https://novel.test/robots.txt"),
+        (3.0, "https://novel.test/a"),
+    ]
+
+
+def test_one_host_in_capital_letters_or_with_its_default_port_is_the_same_origin():
+    fetcher, session = replaced(
+        answer(404),
+        answer(302, location="http://NOVEL.test/b"),
+        answer(body=b"b"),
+        answer(302, location="http://novel.test:80/b"),
+        answer(body=b"b"),
+        delay=1.0,
+    )
+
+    assert fetcher.content("http://novel.test/a") == b"b"
+    assert fetcher.content("http://novel.test/c") == b"b"
+
+    assert session.starts == [
+        (0.0, "http://novel.test/robots.txt"),
+        (1.0, "http://novel.test/a"),
+        (2.0, "http://novel.test/b"),
+        (3.0, "http://novel.test/c"),
+        (4.0, "http://novel.test:80/b"),
+    ]
+
+
+def test_the_origin_of_an_address_ignores_the_letter_case_and_the_default_port():
+    assert same_origin("HTTP://H/x", "http://h/y")
+    assert same_origin("https://h:443/x", "https://h/y")
+    assert not same_origin("http://h/x", "https://h/x")
+    assert not same_origin("http://h:8080/x", "http://h/x")
+    assert same_origin("http://[::1", "http://h/x")
+
+
+def test_the_largest_crawl_delay_of_two_origins_of_one_host_applies():
+    fetcher, session = replaced(
+        answer(body=b"User-agent: *\nCrawl-delay: 3\n"),
+        answer(body=b"a"),
+        answer(body=b"User-agent: *\nCrawl-delay: 2\n"),
+        answer(body=b"b"),
+        answer(body=b"c"),
+        delay=0,
+    )
+
+    fetcher.content("http://novel.test/a")
+    fetcher.content("https://novel.test/b")
+    fetcher.content("http://novel.test/c")
+
+    assert [start for start, _ in session.starts] == [0.0, 3.0, 6.0, 9.0, 12.0]

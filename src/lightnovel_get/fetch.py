@@ -18,6 +18,7 @@ AGENT = "lightnovel-get"
 MIN_DELAY = 0.5
 
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 _CHALLENGE_MARKERS = ("<title>just a moment...</title>", "/cdn-cgi/challenge-platform/")
 _LOGIN_PART = re.compile(r"(?!authors?(?![a-z]))(?:login|auth)", re.IGNORECASE)
 _FRACTION = re.compile(r"\s*(\d*\.\d+|\d+\.)\s*")
@@ -157,7 +158,7 @@ class Fetcher:
         self._session = _Session()
         self._session.headers["User-Agent"] = f"{AGENT}/{__version__}"
         self._paces: dict[str, _Pace] = {}
-        self._rules: dict[str, RobotFileParser] = {}
+        self._rules: dict[tuple[str, str, int], RobotFileParser] = {}
 
     def text(self, url: str) -> str:
         response = self._get(url)
@@ -251,10 +252,10 @@ class Fetcher:
         return robots
 
     def _pace(self, address: _Address) -> _Pace:
-        if address.origin not in self._paces:
+        if address.host not in self._paces:
             floor = 0.0 if address.host in _LOCAL_HOSTS else MIN_DELAY
-            self._paces[address.origin] = _Pace(max(self._delay, floor))
-        return self._paces[address.origin]
+            self._paces[address.host] = _Pace(max(self._delay, floor))
+        return self._paces[address.host]
 
     def _send(self, address: _Address) -> requests.Response:
         pace = self._pace(address)
@@ -287,14 +288,15 @@ class _Address:
     scheme: str
     netloc: str
     host: str
+    port: int
 
     @property
-    def origin(self) -> str:
-        return f"{self.scheme}://{self.netloc}"
+    def origin(self) -> tuple[str, str, int]:
+        return self.scheme, self.host, self.port
 
     @property
     def robots(self) -> _Address:
-        return replace(self, url=f"{self.origin}/robots.txt")
+        return replace(self, url=f"{self.scheme}://{self.netloc}/robots.txt")
 
 
 def _address(url: str) -> _Address:
@@ -306,16 +308,18 @@ def _address(url: str) -> _Address:
         prepared.prepare_url(url, None)
         normal = prepared.url or ""
         parts = urlsplit(normal)
+        port = parts.port
         (parts.hostname or "").encode("idna")
     except ValueError as error:
         raise FetchError(url, _UNREADABLE_ADDRESS) from error
-    if parts.scheme not in ("http", "https"):
+    if parts.scheme not in _DEFAULT_PORTS:
         raise FetchError(url, _NOT_HTTP)
     if parts.username is not None or parts.password is not None:
         raise FetchError(url, _USER)
     if not parts.hostname:
         raise FetchError(url, _UNREADABLE_ADDRESS)
-    return _Address(normal, parts.scheme, parts.netloc, parts.hostname)
+    port = _DEFAULT_PORTS[parts.scheme] if port is None else port
+    return _Address(normal, parts.scheme, parts.netloc, parts.hostname.lower(), port)
 
 
 def _redirect(response: requests.Response, url: str) -> _Address | None:
@@ -358,3 +362,12 @@ def _describe(error: Exception) -> str:
     if isinstance(error, _LOST):
         return "the connection failed"
     return str(error)
+
+
+def same_origin(first: str, second: str) -> bool:
+    try:
+        return _address(first).origin == _address(second).origin
+    except FetchError:
+        # The cover rule stops the run when it cannot compare, so a host that blocked
+        # the tool gets no later request.
+        return True

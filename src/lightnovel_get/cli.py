@@ -34,6 +34,7 @@ from lightnovel_get.fetch import (
     NotFoundError,
     RobotsError,
     Waiting,
+    same_origin,
 )
 from lightnovel_get.model import (
     SELECTION_FORMS,
@@ -308,7 +309,7 @@ def _download_cover(fetcher: Fetcher, novel: Novel, err: Console) -> Cover | Non
     try:
         cover = cover_from_bytes(fetcher.content(url))
     except (BotCheckError, LoginWallError) as error:
-        if _host(error.url) == _host(novel.url):
+        if same_origin(error.url, novel.url):
             raise
         reason = _explain(error)
     except RobotsError as error:
@@ -324,11 +325,6 @@ def _download_cover(fetcher: Fetcher, novel: Novel, err: Console) -> Cover | Non
         reason = f"The file {url} is not a JPEG, PNG, GIF or WebP image."
     _say(err, f"Warning: the book will have no cover. {reason}", style="yellow")
     return None
-
-
-def _host(url: str) -> tuple[str, str | None, int | None]:
-    parts = urlsplit(url)
-    return parts.scheme, parts.hostname, parts.port
 
 
 def _book(novel: Novel, chapters: Sequence[Chapter], cover: Cover | None) -> Book:

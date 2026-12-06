@@ -677,6 +677,32 @@ def test_a_login_page_for_a_cover_on_a_second_host_gives_a_book_with_no_cover(
     assert len(chapter_documents(tmp_path / "brass.epub")) == 3
 
 
+def test_a_bot_check_for_a_cover_on_the_default_port_of_the_novel_host_stops_the_run(
+    tmp_path, capsys, monkeypatch
+):
+    cover_url = "https://fake.test:443/covers/brass.jpg"
+
+    class BlockedCover:
+        def __init__(self, **options: object) -> None:
+            pass
+
+        def content(self, url: str) -> bytes:
+            raise BotCheckError(url, "HTTP 403, a bot check")
+
+    monkeypatch.setattr("lightnovel_get.cli.Fetcher", BlockedCover)
+    source = FakeSource(a_novel(cover_url=cover_url))
+
+    code = run(source, NOVEL_URL, "-c", "1-3", "-o", str(tmp_path))
+
+    assert code == 1
+    assert source.chapter_requests == []
+    assert epub_files(tmp_path) == []
+    assert (
+        "The cover stopped the run. fake.test returned a bot check."
+        in capsys.readouterr().err
+    )
+
+
 class FetchingSource(FakeSource):
     def __init__(self, novel: Novel, fetcher: Fetcher) -> None:
         super().__init__(novel)
