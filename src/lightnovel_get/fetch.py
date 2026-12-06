@@ -261,7 +261,7 @@ class Fetcher:
 
 class _Session(requests.Session):
     # Session.send resolves the Location even with allow_redirects=False, and a Location
-    # that is not an address then raises out of get. _redirect alone reads it.
+    # that is not an address then raises out of get.
     def get_redirect_target(self, resp: requests.Response) -> str | None:
         return None
 
