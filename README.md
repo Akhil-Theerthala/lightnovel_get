@@ -50,7 +50,7 @@ When the input is not a terminal, the tool asks no questions. A missing `--chapt
 | `-c`, `--chapters SPEC` | The chapters to download. | `all` |
 | `-o`, `--output PATH` | A directory, or a file path that ends in `.epub`. | The current directory |
 | `--source NAME` | The site to use for a novel name. | `novelfull` |
-| `--delay SECONDS` | The least time from the start of one request to the start of the next. For a site that is not on your computer, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. | `1.0` |
+| `--delay SECONDS` | The least time from the start of one request to the start of the next. For a site that is not on your computer, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. The tool rounds a `Crawl-delay` with a fraction up to whole seconds. | `1.0` |
 | `--version` | Print the version. | |
 
 The default file name is `<Title>.epub` for the full novel and `<Title> (<chapters>).epub` for a part.
@@ -81,7 +81,7 @@ To continue with the remaining chapters, run this command:
 lightnovel-get https://novelfull.com/martial-world.html --chapters '37-40, 60, 100-2276'
 ```
 
-The tool tries a timeout, a failed connection, HTTP 429, and HTTP 5xx three more times. Before each new try, it waits 1, 2, and then 4 seconds. When an HTTP 429 or 503 answer gives a wait in its `Retry-After` header, the tool waits that time. After an HTTP 429 or 5xx answer, the tool shows the wait:
+The tool tries a timeout, a failed connection, HTTP 429, and HTTP 5xx three more times. Before each new try, it waits 1, 2, and then 4 seconds. An HTTP 429 or 503 answer can ask for a different wait in its `Retry-After` header. The tool reads that value as a whole number of seconds, or as an HTTP date when the answer also has a `Date` header. For each other value, the tool uses its own waits. When the site asks for a wait, the tool waits that time and shows the wait:
 
 ```text
 novelfull.com asks for a wait of 30 seconds.
@@ -89,7 +89,9 @@ novelfull.com asks for a wait of 30 seconds.
 
 A wait of more than 120 seconds stops the download.
 
-Before the first request to a site, the tool reads the robots.txt file of the site. The tool stops at once, with no second try, when it finds one of these:
+Before the first request to a site, the tool reads the robots.txt file of the site. The tool follows a redirect as a new request. For a new site, it reads the robots.txt file first. Then it obeys the rules of that file and waits the interval. It follows 5 redirects for one address at most.
+
+The tool stops at once, with no second try, when it finds one of these. The cover has exceptions, which come after the table.
 
 | The tool finds | The message |
 |---|---|
@@ -97,6 +99,13 @@ Before the first request to a site, the tool reads the robots.txt file of the si
 | A redirect to a login page | `novelfull.com asks for a login. This tool does not log in.` |
 | A robots.txt rule for the address | `The robots.txt file of novelfull.com does not permit this address. The tool stops.` |
 | A robots.txt file that the site cannot send (HTTP 5xx or no connection) | `The robots.txt file of novelfull.com could not be read: HTTP 503. The tool stops.` |
+
+The tool asks for the cover before the chapters. For the cover, these do not stop the run. The tool shows a warning, writes the book with no cover, and sends no more requests for the cover:
+
+- The robots.txt file does not permit the cover address, or the tool cannot read the robots.txt file of the cover host.
+- A host that is not the host of the novel returns a bot check or a login page for the cover.
+
+A bot check or a login page for the cover from the host of the novel stops the run, as for a chapter.
 
 | Exit code | Meaning |
 |---|---|
@@ -109,7 +118,7 @@ Before the first request to a site, the tool reads the robots.txt file of the si
 
 The book starts with a title page and a contents page, and then the chapters. The book has no cover page. A reader shows the cover image in its library view.
 
-The tool accepts a JPEG, PNG, GIF or WebP cover image. It gets the image type from the image data, not from the address. If the cover download fails, or the file is not one of these images, the tool shows a warning and writes the book with no cover.
+The tool accepts a JPEG, PNG, GIF or WebP cover image. It gets the image type from the image data, not from the address. If the cover download fails, or the file is not one of these images, the tool shows a warning and writes the book with no cover. The exception is a bot check or a login page from the host of the novel, which stops the run. See [If a download stops](#if-a-download-stops).
 
 The tool removes the characters that XML does not permit, such as control characters, from the titles and the text. The tool writes the book to a temporary file and then replaces the old file. If the write fails, the old file stays as it was.
 
