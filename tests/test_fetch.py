@@ -116,3 +116,12 @@ def test_text_without_a_charset_is_read_as_utf8(serve):
     fetcher, _ = quiet_fetcher()
 
     assert fetcher.text(server.url + "/") == "Zoë 蚕"
+
+
+def test_robots_reply_does_not_take_a_reply_from_the_queue(serve):
+    server = serve(Reply(body=b"page"), robots=Reply(body=b"User-agent: *"))
+    fetcher, _ = quiet_fetcher()
+
+    assert fetcher.text(server.url + "/robots.txt") == "User-agent: *"
+    assert fetcher.text(server.url + "/page") == "page"
+    assert server.paths == ["/robots.txt", "/page"]

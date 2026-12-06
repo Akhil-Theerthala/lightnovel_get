@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+import json
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
@@ -15,8 +21,72 @@ class Reply:
     headers: dict[str, str] = field(default_factory=dict)
 
 
-@dataclass
-class LocalServer:
-    url: str
-    paths: list[str] = field(default_factory=list)
-    user_agents: list[str] = field(default_factory=list)
+class FixtureServer:
+    """A 127.0.0.1 server that answers each GET with respond(path).
+
+    Each request is recorded in paths and user_agents and, with a log file, as
+    one JSON line with the keys n, path, status and t. The value t is the
+    arrival time in seconds after the server started.
+    """
+
+    def __init__(
+        self,
+        respond: Callable[[str], Reply],
+        *,
+        port: int = 0,
+        latency: float = 0.0,
+        log: Path | None = None,
+    ) -> None:
+        self.paths: list[str] = []
+        self.user_agents: list[str] = []
+        self._log = log.open("w", encoding="utf-8") if log is not None else None
+        self._lock = threading.Lock()
+        self._started = time.monotonic()
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                arrived = time.monotonic() - server._started
+                time.sleep(latency)
+                with server._lock:
+                    reply = respond(self.path)
+                    user_agent = self.headers.get("User-Agent", "")
+                    server._record(self.path, user_agent, reply, arrived)
+                self.send_response(reply.status)
+                for name, value in reply.headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(reply.body)))
+                self.end_headers()
+                self.wfile.write(reply.body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+
+    def _record(self, path: str, user_agent: str, reply: Reply, arrived: float) -> None:
+        self.paths.append(path)
+        self.user_agents.append(user_agent)
+        if self._log is not None:
+            line = {
+                "n": len(self.paths),
+                "path": path,
+                "status": reply.status,
+                "t": round(arrived, 6),
+            }
+            self._log.write(json.dumps(line) + "\n")
+            self._log.flush()
+
+    def serve_forever(self) -> None:
+        self._server.serve_forever(poll_interval=0.01)
+
+    def start(self) -> FixtureServer:
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+        return self
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        if self._log is not None:
+            self._log.close()

@@ -1,49 +1,45 @@
 from __future__ import annotations
 
 import socket
-import threading
 from collections.abc import Callable, Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
-from support import LocalServer, Reply
+from support import FixtureServer, Reply
+
+NOT_FOUND = Reply(status=404)
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    folder = tmp_path / "home"
+    monkeypatch.setenv("LIGHTNOVEL_GET_HOME", str(folder))
+    return folder
 
 
 @pytest.fixture
-def serve() -> Iterator[Callable[..., LocalServer]]:
-    """Start a 127.0.0.1 server that answers with the given replies in order."""
-    servers: list[ThreadingHTTPServer] = []
+def serve() -> Iterator[Callable[..., FixtureServer]]:
+    """Start a 127.0.0.1 server that answers with the given replies in order.
 
-    def start(*replies: Reply) -> LocalServer:
+    A request for /robots.txt gets the robots reply and takes no reply from the queue.
+    """
+    servers: list[FixtureServer] = []
+
+    def start(*replies: Reply, robots: Reply = NOT_FOUND) -> FixtureServer:
         queue = list(replies)
 
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                local.paths.append(self.path)
-                local.user_agents.append(self.headers.get("User-Agent", ""))
-                reply = queue.pop(0) if queue else Reply(status=599)
-                self.send_response(reply.status)
-                for name, value in reply.headers.items():
-                    self.send_header(name, value)
-                self.send_header("Content-Length", str(len(reply.body)))
-                self.end_headers()
-                self.wfile.write(reply.body)
+        def respond(path: str) -> Reply:
+            if path == "/robots.txt":
+                return robots
+            return queue.pop(0) if queue else Reply(status=599)
 
-            def log_message(self, *args: object) -> None:
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server = FixtureServer(respond).start()
         servers.append(server)
-        local = LocalServer(url=f"http://127.0.0.1:{server.server_address[1]}")
-        threading.Thread(
-            target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
-        ).start()
-        return local
+        return server
 
     yield start
     for server in servers:
-        server.shutdown()
-        server.server_close()
+        server.close()
 
 
 @pytest.fixture
