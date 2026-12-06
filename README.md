@@ -1,6 +1,6 @@
 # lightnovel-get
 
-`lightnovel-get` downloads a web novel and writes it as an EPUB file. The EPUB has the cover, the author, the genres, the description, and a contents list.
+`lightnovel-get` downloads a web novel and writes it as a compressed EPUB file. The EPUB has the cover image, the author, the genres, the description, and a contents list. It opens at the title page.
 
 Novelfull is the only source now. Download only the novels that you have the right to read offline.
 
@@ -93,6 +93,12 @@ If the site returns a Cloudflare bot check, the tool reports the bot check and s
 | 130 | You pressed Ctrl-C. |
 
 ## Read the EPUB
+
+The book starts with a title page and a contents page, and then the chapters. The book has no cover page. A reader shows the cover image in its library view.
+
+The tool accepts a JPEG, PNG, GIF or WebP cover image. It gets the image type from the image data, not from the address. If the cover download fails, or the file is not one of these images, the tool shows a warning and writes the book with no cover.
+
+The tool removes the characters that XML does not permit, such as control characters, from the titles and the text. The tool writes the book to a temporary file and then replaces the old file. If the write fails, the old file stays as it was.
 
 [Foliate](https://johnfactotum.github.io/foliate/) on Linux and [Lithium](https://play.google.com/store/apps/details?id=com.faultexception.reader) on Android open EPUB files.
 
