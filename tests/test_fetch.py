@@ -314,6 +314,27 @@ def test_a_wait_that_the_site_asks_for_is_kept_and_reported(serve):
     assert waits == [Waiting(server.url + "/5", 3.0, "HTTP 429")]
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        Reply(status=500),
+        Reply(status=503),
+        Reply(status=429),
+        Reply(status=503, headers={"Retry-After": "0"}),
+    ],
+)
+def test_a_wait_that_the_site_does_not_ask_for_is_not_reported(serve, reply):
+    server = serve(reply, Reply(body=b"ok"))
+    waits: list[Waiting] = []
+    fetcher, sleeps = quiet_fetcher(delay=0, on_wait=waits.append)
+
+    assert fetcher.text(server.url + "/5") == "ok"
+
+    assert server.paths == ["/robots.txt", "/5", "/5"]
+    assert waits == []
+    assert sleeps == ([0.0] if "Retry-After" in reply.headers else [1.0])
+
+
 def test_a_wait_above_max_wait_stops(serve):
     server = serve(
         Reply(status=503, headers={"Retry-After": "600"}), Reply(body=b"late")

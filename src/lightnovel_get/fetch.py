@@ -166,7 +166,7 @@ class Fetcher:
             try:
                 response = self._send(host, url)
             except _LOST as error:
-                failure, waiting = _describe(error), None
+                failure, wait = _describe(error), None
             except requests.RequestException as error:
                 raise FetchError(url, str(error)) from error
             else:
@@ -178,23 +178,21 @@ class Fetcher:
                     return response
                 if isinstance(decision, FetchError):
                     raise decision
-                failure = f"HTTP {response.status_code}"
-                seconds = 2.0**attempt if decision.wait is None else decision.wait
-                waiting = Waiting(url, seconds, failure)
+                failure, wait = f"HTTP {response.status_code}", decision.wait
             if attempt == self._retries:
                 break
-            if waiting is None:
+            if wait is None:
                 self._sleep(2.0**attempt)
                 continue
-            if waiting.seconds > self._max_wait:
+            if wait > self._max_wait:
                 raise FetchError(
                     url,
-                    f"the site asks for a wait of {waiting.seconds:g} seconds,"
+                    f"the site asks for a wait of {wait:g} seconds,"
                     f" more than {self._max_wait:g} seconds",
                 )
-            if self._on_wait is not None:
-                self._on_wait(waiting)
-            self._sleep(waiting.seconds)
+            if wait > 0 and self._on_wait is not None:
+                self._on_wait(Waiting(url, wait, failure))
+            self._sleep(wait)
         raise FetchError(url, f"{failure} (after {attempts} attempts)")
 
     def _host(self, url: str) -> _Host:
