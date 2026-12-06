@@ -1211,6 +1211,7 @@ def test_the_origin_of_an_address_ignores_the_letter_case_and_the_default_port()
     assert same_origin("https://h:443/x", "https://h/y")
     assert not same_origin("http://h/x", "https://h/x")
     assert not same_origin("http://h:8080/x", "http://h/x")
+    assert not same_origin("http://h:443/x", "https://h/x")
     assert same_origin("http://[::1", "http://h/x")
 
 
