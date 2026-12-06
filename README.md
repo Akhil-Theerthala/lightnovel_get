@@ -50,7 +50,7 @@ When the input is not a terminal, the tool asks no questions. A missing `--chapt
 | `-c`, `--chapters SPEC` | The chapters to download. | `all` |
 | `-o`, `--output PATH` | A directory, or a file path that ends in `.epub`. | The current directory |
 | `--source NAME` | The site to use for a novel name. | `novelfull` |
-| `--delay SECONDS` | The least time from the start of one request to the start of the next. For a site that is not on your computer, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. The tool rounds a `Crawl-delay` with a fraction up to whole seconds. | `1.0` |
+| `--delay SECONDS` | The least time from the start of one request to a host name to the start of the next request to that host name. For a host name that is not `localhost`, `127.0.0.1` or `::1`, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. The tool rounds a `Crawl-delay` with a fraction up to whole seconds. | `1.0` |
 | `--version` | Print the version. | |
 
 The default file name is `<Title>.epub` for the full novel and `<Title> (<chapters>).epub` for a part.
@@ -89,23 +89,27 @@ novelfull.com asks for a wait of 30 seconds.
 
 A wait of more than 120 seconds stops the download.
 
-Before the first request to a site, the tool reads the robots.txt file of the site. The tool follows a redirect as a new request. For a new site, it reads the robots.txt file first. Then it obeys the rules of that file and waits the interval. It follows 5 redirects for one address at most.
+The interval is for each host name. The tool reads one robots.txt file for each scheme, host name and port, before the first request to them. Thus `http://novelfull.com` and `https://novelfull.com` have two robots.txt files and one interval. The default port of a scheme (80 for `http`, 443 for `https`) is the same as no port. When two robots.txt files of one host name give two `Crawl-delay` values, the tool uses the longer one.
+
+The tool follows a redirect as a new request. For a new scheme, host name or port, it reads the robots.txt file first. Then it obeys the rules of that file and waits the interval. It follows 5 redirects for one address at most. The tool does not follow a redirect to an address that does not start with `http://` or `https://`, or to an address that has a user name or a password. It sends no request to that address, and the stop message names the redirect.
+
+A login address is an address whose path has a part that starts with `login` or `auth`, in capital or small letters. Examples are `/login.php`, `/auth/` and `/oauth/authorize`. A part that starts with `author` or `authors` and continues with no letter, such as `/author/` or `/authors-note`, is not a login part. A redirect is not to a login address when the requested path also has each of its login parts. The tool sends no request to a login address. The tool does not know other login pages, such as `/signin` or `/wp-login.php`.
 
 The tool stops at once, with no second try, when it finds one of these. The cover has exceptions, which come after the table.
 
 | The tool finds | The message |
 |---|---|
 | A bot check, by the `cf-mitigated` header or by a challenge page | `novelfull.com returned a bot check. This tool does not go around bot checks. Try again later.` |
-| A redirect to a login page | `novelfull.com asks for a login. This tool does not log in.` |
+| A redirect to a login address | `novelfull.com asks for a login. This tool does not log in.` |
 | A robots.txt rule for the address | `The robots.txt file of novelfull.com does not permit this address. The tool stops.` |
 | A robots.txt file that the site cannot send (HTTP 5xx or no connection) | `The robots.txt file of novelfull.com could not be read: HTTP 503. The tool stops.` |
 
 The tool asks for the cover before the chapters. For the cover, these do not stop the run. The tool shows a warning, writes the book with no cover, and sends no more requests for the cover:
 
 - The robots.txt file does not permit the cover address, or the tool cannot read the robots.txt file of the cover host.
-- A host that is not the host of the novel returns a bot check or a login page for the cover.
+- An address with a different scheme, host name or port from the novel address returns a bot check or a login page for the cover.
 
-A bot check or a login page for the cover from the host of the novel stops the run, as for a chapter.
+A bot check or a login page for the cover from the scheme, host name and port of the novel address stops the run, as for a chapter.
 
 | Exit code | Meaning |
 |---|---|
@@ -118,7 +122,7 @@ A bot check or a login page for the cover from the host of the novel stops the r
 
 The book starts with a title page and a contents page, and then the chapters. The book has no cover page. A reader shows the cover image in its library view.
 
-The tool accepts a JPEG, PNG, GIF or WebP cover image. It gets the image type from the image data, not from the address. If the cover download fails, or the file is not one of these images, the tool shows a warning and writes the book with no cover. The exception is a bot check or a login page from the host of the novel, which stops the run. See [If a download stops](#if-a-download-stops).
+The tool accepts a JPEG, PNG, GIF or WebP cover image. It gets the image type from the image data, not from the address. If the cover download fails, or the file is not one of these images, the tool shows a warning and writes the book with no cover. The exception is a bot check or a login page from the scheme, host name and port of the novel address, which stops the run. See [If a download stops](#if-a-download-stops).
 
 The tool removes the characters that XML does not permit, such as control characters, from the titles and the text. The tool writes the book to a temporary file and then replaces the old file. If the write fails, the old file stays as it was.
 
