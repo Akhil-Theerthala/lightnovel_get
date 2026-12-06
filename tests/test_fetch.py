@@ -3,7 +3,9 @@ from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 
 import pytest
+import requests
 from support import FixtureServer, Reply
+from urllib3.exceptions import LocationParseError
 
 from lightnovel_get.fetch import (
     BlockedError,
@@ -427,18 +429,21 @@ def test_a_wait_above_max_wait_stops(serve):
 
 
 @pytest.fixture
-def novel_test(monkeypatch):
+def novel_test(monkeypatch) -> list[str]:
     for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(name, raising=False)
     resolve = socket.getaddrinfo
+    lookups: list[str] = []
 
     def loopback(host, *args, **kwargs):
-        assert host in ("novel.test", "localhost", "::1", "127.0.0.1"), (
+        lookups.append(host)
+        assert host in ("localhost", "::1", "127.0.0.1") or host.endswith(".test"), (
             f"a lookup of {host} must not leave the machine"
         )
         return resolve("127.0.0.1", *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", loopback)
+    return lookups
 
 
 def test_delay_below_the_minimum_is_raised_for_a_real_host(serve, novel_test):
@@ -901,3 +906,210 @@ def test_a_sixth_robots_txt_redirect_stops(serve):
     assert "more than 5 redirects" in raised.value.reason
     assert server.paths == ["/robots.txt"] * 6
     assert sleeps == [1.0] * 5
+
+
+class FakeSession:
+    def __init__(self, *answers: requests.Response | Exception) -> None:
+        self.answers = list(answers)
+        self.urls: list[str] = []
+        self.headers: dict[str, str] = {}
+
+    def get(self, url: str, timeout: float, allow_redirects: bool) -> requests.Response:
+        self.urls.append(url)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def answer(status: int = 200, body: bytes = b"") -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response._content = body
+    return response
+
+
+def port_of(server: FixtureServer) -> str:
+    return server.url.rsplit(":", 1)[1]
+
+
+def test_an_ipv6_address_of_this_machine_passes_the_check(monkeypatch):
+    session = FakeSession(answer(404), answer(body=b"a"), answer(body=b"b"))
+    fetcher, sleeps = quiet_fetcher(delay=0)
+    monkeypatch.setattr(fetcher, "_session", session)
+
+    assert fetcher.content("http://[::1]:8000/a") == b"a"
+    assert fetcher.content("http://[::1]:8000/b") == b"b"
+
+    assert session.urls == [
+        "http://[::1]:8000/robots.txt",
+        "http://[::1]:8000/a",
+        "http://[::1]:8000/b",
+    ]
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "http://user:pass@127.0.0.1:{port}/z",
+        "http://u@127.0.0.1:{port}/z",
+        "http://evil.test%40@127.0.0.1:{port}/z",
+    ],
+)
+def test_a_redirect_to_an_address_with_a_user_name_gets_no_request(
+    serve, novel_test, location
+):
+    target = serve(Reply(body=b"late"))
+    start = serve(moved(location.format(port=port_of(target))))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(start.url + "/a")
+
+    assert not isinstance(raised.value, BlockedError)
+    assert raised.value.url == start.url + "/a"
+    assert "a user name or a password" in raised.value.reason
+    assert start.paths == ["/robots.txt", "/a"]
+    assert target.paths == []
+    assert set(novel_test) == {"127.0.0.1"}
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "file:///etc/passwd",
+        "FILE:///etc/hosts",
+        "file://localhost/etc/passwd",
+        "ftp://127.0.0.1/x",
+        "mailto:a@b.test",
+        "data:text/plain,hi",
+        "javascript:alert(1)",
+    ],
+)
+def test_a_redirect_to_a_scheme_that_is_not_http_gets_no_request(serve, location):
+    page = serve(moved(location), Reply(body=b"late"))
+    rules = serve(Reply(body=b"late"), robots=moved(location))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(page.url + "/a")
+    with pytest.raises(RobotsError) as robots_raised:
+        fetcher.text(rules.url + "/a")
+
+    assert not isinstance(raised.value, BlockedError)
+    assert raised.value.url == page.url + "/a"
+    assert location in raised.value.reason
+    assert "http:// or https://" in raised.value.reason
+    assert robots_raised.value.reason.startswith("could not be read: ")
+    assert "http:// or https://" in robots_raised.value.reason
+    assert page.paths == ["/robots.txt", "/a"]
+    assert rules.paths == ["/robots.txt"]
+
+
+@pytest.mark.parametrize("location", ["http://a..b/x", f"http://{'a' * 64}.test/x"])
+def test_a_redirect_to_a_host_name_that_is_not_valid_stops_with_a_fetch_error(
+    serve, novel_test, location
+):
+    server = serve(moved(location), Reply(body=b"late"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(server.url + "/a")
+
+    assert not isinstance(raised.value, BlockedError)
+    assert raised.value.url == server.url + "/a"
+    assert "connection" not in raised.value.reason
+    assert server.paths == ["/robots.txt", "/a"]
+    assert set(novel_test) == {"127.0.0.1"}
+
+
+@pytest.mark.parametrize(
+    ("read", "address"),
+    [
+        (Fetcher.content, "http://[::1"),
+        (Fetcher.text, "http:///nohost"),
+        (Fetcher.content, "http://127.0.0.1:abc/x"),
+        (Fetcher.text, "ftp://127.0.0.1/x"),
+    ],
+)
+def test_an_address_that_cannot_be_read_stops_with_a_fetch_error(
+    novel_test, read, address
+):
+    fetcher, sleeps = quiet_fetcher(delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        read(fetcher, address)
+
+    assert not isinstance(raised.value, BlockedError)
+    assert raised.value.url == address
+    assert novel_test == []
+    assert sleeps == []
+
+
+@pytest.mark.parametrize("robots_fails", [True, False])
+def test_an_address_error_of_the_client_at_connect_time_is_a_fetch_error(
+    monkeypatch, robots_fails
+):
+    error = LocationParseError("'a..b', label empty or too long")
+    session = FakeSession(error) if robots_fails else FakeSession(answer(404), error)
+    fetcher, _ = quiet_fetcher(delay=0)
+    monkeypatch.setattr(fetcher, "_session", session)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.content("http://novel.test/a")
+
+    assert isinstance(raised.value, RobotsError) == robots_fails
+    assert raised.value.reason.endswith("the tool cannot read the address")
+
+
+HOSTILE_LOCATIONS = [
+    b"\xe9",
+    b"\xff\xfe/x",
+    "http://[::1",
+    "",
+    "novel.test/x",
+    "no-scheme/x",
+    "//other.test/x",
+    "\\\\other.test/x",
+    "//127.0.0.1:1/x",
+    "file:///etc/passwd",
+    "file://localhost/etc/passwd",
+    "FILE:///etc/hosts",
+    "ftp://novel.test/x",
+    "ftp://127.0.0.1/x",
+    "mailto:a@b.test",
+    "data:text/plain,hi",
+    "javascript:alert(1)",
+    "http:///nohost",
+    "http://a..b/x",
+    f"http://{'a' * 64}.test/x",
+    "http://novel.test:99999999/x",
+    "http://novel.test:abc/x",
+    "http://127.0.0.1:99999999/x",
+    "http://127.0.0.1:abc/x",
+    "http://ex ample.test/x",
+    "http://℀.test/x",
+    "http:\\\\127.0.0.1\\x",
+    "/\\/127.0.0.2/x",
+    "http://user:pass@127.0.0.1:{port}/z",
+]
+
+
+@pytest.mark.parametrize("location", HOSTILE_LOCATIONS)
+def test_each_hostile_location_gives_a_fetch_error_or_an_answer(
+    serve, novel_test, location
+):
+    target = serve(Reply(body=b"z"))
+    raw = (
+        location
+        if isinstance(location, bytes)
+        else location.replace("{port}", port_of(target)).encode()
+    )
+    start = serve(moved(raw.decode("latin-1")), Reply(body=b"z"))
+    fetcher, _ = quiet_fetcher(delay=0, timeout=2.0)
+
+    try:
+        assert fetcher.content(start.url + "/a") == b"z"
+    except FetchError:
+        pass

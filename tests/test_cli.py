@@ -677,6 +677,44 @@ def test_a_login_page_for_a_cover_on_a_second_host_gives_a_book_with_no_cover(
     assert len(chapter_documents(tmp_path / "brass.epub")) == 3
 
 
+class FetchingSource(FakeSource):
+    def __init__(self, novel: Novel, fetcher: Fetcher) -> None:
+        super().__init__(novel)
+        self._fetcher = fetcher
+
+    def chapters(self, novel: Novel, numbers: Sequence[int]) -> Iterator[Chapter]:
+        for number in numbers:
+            self.chapter_requests.append(number)
+            ref = ChapterRef(number, f"Chapter {number}", f"{novel.url}/{number}")
+            yield Chapter(ref, self._fetcher.text(ref.url))
+
+
+def test_a_redirect_to_a_file_address_stops_with_a_text_that_names_the_redirect(
+    tmp_path, serve, capsys
+):
+    server = serve(
+        Reply(body=b"<p>One.</p>"),
+        Reply(status=302, headers={"Location": "file:///etc/passwd"}),
+        Reply(body=b"late"),
+    )
+    novel = a_novel(url=server.url + "/dust-and-brass")
+    argv = [NOVEL_URL, "-c", "1-3", "-o", str(tmp_path), "--delay", "0"]
+
+    code = main(argv, make_sources=lambda fetcher: (FetchingSource(novel, fetcher),))
+
+    assert code == 1
+    assert server.paths == ["/robots.txt", "/dust-and-brass/1", "/dust-and-brass/2"]
+    output = capsys.readouterr()
+    screen = output.out + output.err
+    assert (
+        f"Chapter 2 stopped the run. The request for {server.url}/dust-and-brass/2 "
+        "failed: the site sent a redirect to file:///etc/passwd" in screen
+    )
+    assert "None" not in screen
+    assert "robots.txt" not in screen
+    assert "connection failed" not in screen
+
+
 def test_the_book_holds_the_novel_facts_and_the_chapter_text(tmp_path):
     target = tmp_path / "brass.epub"
 
