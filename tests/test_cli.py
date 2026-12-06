@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import io
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -12,6 +13,7 @@ from support import JPEG, Reply
 from lightnovel_get.cli import main
 from lightnovel_get.fetch import (
     BotCheckError,
+    Fetcher,
     FetchError,
     LoginWallError,
     NotFoundError,
@@ -382,9 +384,13 @@ def test_robots_rule_stops_the_run_with_the_message(tmp_path, capsys):
     )
 
 
-def test_a_wait_that_the_site_asks_for_is_shown(tmp_path, serve, capsys):
+def test_a_wait_that_the_site_asks_for_is_shown(tmp_path, serve, capsys, monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        "lightnovel_get.cli.Fetcher", functools.partial(Fetcher, sleep=sleeps.append)
+    )
     server = serve(
-        Reply(status=429, headers={"Retry-After": "0"}),
+        Reply(status=429, headers={"Retry-After": "1"}),
         Reply(body=PNG, headers={"Content-Type": "image/png"}),
     )
     source = FakeSource(a_novel(cover_url=server.url + "/covers/brass.png"))
@@ -393,7 +399,8 @@ def test_a_wait_that_the_site_asks_for_is_shown(tmp_path, serve, capsys):
 
     assert code == 0
     assert server.paths == ["/robots.txt", "/covers/brass.png", "/covers/brass.png"]
-    assert "127.0.0.1 asks for a wait of 0 seconds." in capsys.readouterr().out
+    assert sleeps == [1.0]
+    assert "127.0.0.1 asks for a wait of 1 second." in capsys.readouterr().out
 
 
 def test_novel_that_does_not_exist_returns_1(tmp_path, capsys, monkeypatch):

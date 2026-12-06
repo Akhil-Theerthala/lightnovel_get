@@ -116,7 +116,10 @@ def test_repeated_server_errors_stop_after_the_retry_limit(serve):
 
 def test_refused_connection_raises_fetch_error(serve):
     server = serve(Reply(body=b"a"))
-    fetcher, sleeps = quiet_fetcher(retries=1, timeout=2.0, delay=0)
+    waits: list[Waiting] = []
+    fetcher, sleeps = quiet_fetcher(
+        retries=1, timeout=2.0, delay=0, on_wait=waits.append
+    )
     fetcher.text(server.url + "/a")
     server.close()
 
@@ -126,6 +129,7 @@ def test_refused_connection_raises_fetch_error(serve):
     assert not isinstance(raised.value, BlockedError)
     assert raised.value.reason == "the connection failed (after 2 attempts)"
     assert sleeps == [1.0]
+    assert waits == []
 
 
 def test_delay_is_slept_between_requests_but_not_before_the_first(serve):
@@ -253,6 +257,22 @@ def test_classify_reads_an_http_date_against_the_date_header():
     assert classify(429, headers, PAGE, PAGE, "") == Retry(20.0)
 
 
+def test_classify_reads_an_http_date_with_no_zone():
+    headers = {
+        "Date": "Sun, 06 Dec 2026 12:00:00 GMT",
+        "Retry-After": "Sun, 06 Dec 2026 12:00:20 -0000",
+    }
+
+    assert classify(429, headers, PAGE, PAGE, "") == Retry(20.0)
+
+
+def test_classify_without_a_date_header_reads_only_seconds():
+    date = {"Retry-After": "Sun, 06 Dec 2026 12:00:20 GMT"}
+
+    assert classify(429, date, PAGE, PAGE, "") == Retry(None)
+    assert classify(429, {"Retry-After": "4"}, PAGE, PAGE, "") == Retry(4.0)
+
+
 def test_interval_runs_from_start_to_start_with_a_fake_clock():
     clock = FakeClock()
 
@@ -316,7 +336,9 @@ def novel_test(monkeypatch):
     resolve = socket.getaddrinfo
 
     def loopback(host, *args, **kwargs):
-        assert host == "novel.test", f"a lookup of {host} must not leave the machine"
+        assert host in ("novel.test", "localhost", "::1", "127.0.0.1"), (
+            f"a lookup of {host} must not leave the machine"
+        )
         return resolve("127.0.0.1", *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", loopback)
@@ -334,15 +356,32 @@ def test_delay_below_the_minimum_is_raised_for_a_real_host(serve, novel_test):
     assert sleeps == [0.5, 0.5]
 
 
-def test_delay_zero_is_kept_for_the_local_host(serve):
+@pytest.mark.parametrize("name", ["127.0.0.1", "localhost", "[::1]"])
+def test_delay_zero_is_kept_for_the_local_host(serve, novel_test, name):
     server = serve(Reply(body=b"a"), Reply(body=b"b"))
+    site = server.url.replace("127.0.0.1", name)
     fetcher, sleeps = quiet_fetcher(delay=0)
 
-    fetcher.text(server.url + "/a")
-    fetcher.text(server.url + "/b")
+    fetcher.text(site + "/a")
+    fetcher.text(site + "/b")
 
     assert server.paths == ["/robots.txt", "/a", "/b"]
     assert sleeps == []
+
+
+def test_each_host_has_its_own_robots_txt_and_interval(serve):
+    first = serve(Reply(body=b"a"), Reply(body=b"c"))
+    second = serve(Reply(body=b"b"), robots=robots("User-agent: *\nDisallow: /\n"))
+    fetcher, sleeps = quiet_fetcher(delay=1.0)
+
+    fetcher.text(first.url + "/a")
+    with pytest.raises(RobotsError):
+        fetcher.text(second.url + "/b")
+    fetcher.text(first.url + "/c")
+
+    assert first.paths == ["/robots.txt", "/a", "/c"]
+    assert second.paths == ["/robots.txt"]
+    assert sleeps == [1.0, 1.0]
 
 
 def robots(text: str) -> Reply:

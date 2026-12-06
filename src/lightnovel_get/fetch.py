@@ -4,7 +4,7 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
@@ -77,7 +77,7 @@ def classify(
     ):
         return LoginWallError(requested, f"the site sent the request to {final}")
     if status in (429, 503):
-        return Retry(parse_retry_after(headers.get("Retry-After"), _date(headers)))
+        return Retry(_retry_wait(headers))
     if status >= 500:
         return Retry(None)
     if status == 404:
@@ -87,19 +87,14 @@ def classify(
     return None
 
 
-def parse_retry_after(value: str | None, now: datetime | None) -> float | None:
-    if value is None:
+def parse_retry_after(value: str | None, now: datetime) -> float | None:
+    seconds = _seconds(value)
+    if seconds is not None or value is None:
+        return seconds
+    then = _http_date(value)
+    if then is None:
         return None
-    value = value.strip()
-    if value.isascii() and value.isdigit():
-        return float(value)
-    try:
-        then = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
-        return None
-    if now is None:
-        return None
-    return max(0.0, (then - now).total_seconds())
+    return max(0.0, (then - _utc(now)).total_seconds())
 
 
 def _is_challenge(head: str) -> bool:
@@ -107,11 +102,26 @@ def _is_challenge(head: str) -> bool:
     return any(marker in start for marker in _CHALLENGE_MARKERS)
 
 
-def _date(headers: Mapping[str, str]) -> datetime | None:
+def _retry_wait(headers: Mapping[str, str]) -> float | None:
+    value = headers.get("Retry-After")
+    sent = _http_date(headers.get("Date", ""))
+    return _seconds(value) if sent is None else parse_retry_after(value, sent)
+
+
+def _seconds(value: str | None) -> float | None:
+    text = (value or "").strip()
+    return float(text) if text.isascii() and text.isdigit() else None
+
+
+def _http_date(value: str) -> datetime | None:
     try:
-        return parsedate_to_datetime(headers.get("Date", ""))
+        return _utc(parsedate_to_datetime(value))
     except (TypeError, ValueError):
         return None
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
 class Fetcher:
