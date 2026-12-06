@@ -185,11 +185,7 @@ class Fetcher:
             except requests.RequestException as error:
                 raise FetchError(url, str(error)) from error
             else:
-                final = _redirect(response, url) or url
-                head = response.content[:1024].decode("utf-8", "replace")
-                decision = classify(
-                    response.status_code, response.headers, url, final, head
-                )
+                decision = _classify(response, url)
                 if decision is None:
                     return response
                 if isinstance(decision, FetchError):
@@ -225,6 +221,9 @@ class Fetcher:
             except requests.RequestException as error:
                 reason = f"could not be read: {_describe(error)}"
                 raise RobotsError(url, reason) from error
+            decision = _classify(response, address)
+            if isinstance(decision, BlockedError):
+                raise decision
             target = _redirect(response, address)
             if target is None:
                 break
@@ -270,6 +269,12 @@ def _origin(url: str) -> str:
 
 def _redirect(response: requests.Response, url: str) -> str | None:
     return urljoin(url, response.headers["Location"]) if response.is_redirect else None
+
+
+def _classify(response: requests.Response, url: str) -> FetchError | Retry | None:
+    final = _redirect(response, url) or url
+    head = response.content[:1024].decode("utf-8", "replace")
+    return classify(response.status_code, response.headers, url, final, head)
 
 
 def _whole_crawl_delay(line: str) -> str:

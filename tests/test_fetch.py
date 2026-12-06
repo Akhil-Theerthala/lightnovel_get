@@ -479,6 +479,33 @@ def test_robots_503_stops(serve):
     assert sleeps == []
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Reply(status=403, headers={"cf-mitigated": "challenge"}),
+        Reply(status=503, body=CHALLENGE_PAGE.encode()),
+    ],
+)
+def test_a_bot_check_for_robots_txt_stops_with_no_page_request(serve, answer):
+    server = serve(Reply(body=b"late"), robots=answer)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(BotCheckError):
+        fetcher.text(server.url + "/page")
+
+    assert server.paths == ["/robots.txt"]
+
+
+def test_a_login_redirect_for_robots_txt_stops_with_no_request(serve):
+    server = serve(Reply(body=b"<form>Log in</form>"), robots=moved("/auth/login"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(LoginWallError):
+        fetcher.text(server.url + "/page")
+
+    assert server.paths == ["/robots.txt"]
+
+
 def test_robots_with_no_connection_stops(closed_port_url):
     fetcher, sleeps = quiet_fetcher(timeout=2.0)
 
