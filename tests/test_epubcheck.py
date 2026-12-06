@@ -43,6 +43,7 @@ def a_book(cover: Cover | None) -> Book:
 
 
 def assert_no_epubcheck_error(book: Path) -> None:
+    assert book.is_file()
     report = book.with_name("epubcheck.json")
 
     subprocess.run(["epubcheck", str(book), "--json", str(report)], check=False)
