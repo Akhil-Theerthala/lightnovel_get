@@ -1,4 +1,5 @@
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -7,32 +8,37 @@ import pytest
 from ebooklib import epub
 from support import JPEG, PNG
 
-from lightnovel_get.epub import cover_from_bytes, write_epub
-from lightnovel_get.model import Chapter, ChapterRef, Cover, Novel
+from lightnovel_get.epub import Book, BookChapter, cover_from_bytes, write_epub
+from lightnovel_get.model import Cover
 
 GIF = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"
 WEBP = b"RIFF\x0c\x00\x00\x00WEBPVP8 "
 
-NOVEL = Novel(
+BOOK = Book(
+    identifier="https://novels.test/salt-and-lanterns.html#chapters=3-10",
     title="Salt & Lanterns <Draft>",
-    url="https://novels.test/salt-and-lanterns.html",
+    language="en",
     authors=("Mira Okonkwo-Vale", "夜灯"),
     genres=("Fantasy", "Mystery"),
     status="Ongoing",
     description="A ferry crosses a dry sea.\n\nNobody asks where it goes.",
-    cover_url=None,
-    chapter_count=40,
-    source="novelfull",
+    source_url="https://novels.test/salt-and-lanterns.html",
+    cover=None,
+    chapters=(),
+    total=40,
 )
 
 
-def chapter(number: int) -> Chapter:
-    ref = ChapterRef(
-        number,
+def chapter(number: int) -> BookChapter:
+    return BookChapter(
+        f"chapter-{number:05d}.xhtml",
         f"Chapter {number}: Tide <{number}> & Salt",
-        f"https://novels.test/c{number}.html",
+        f"<p>The ferry bell rang {number} times.</p>",
     )
-    return Chapter(ref, f"<p>The ferry bell rang {number} times.</p>")
+
+
+def a_book(*numbers: int, cover: Cover | None = None) -> Book:
+    return replace(BOOK, cover=cover, chapters=tuple(map(chapter, numbers)))
 
 
 def metadata(book: epub.EpubBook, name: str) -> list[str]:
@@ -60,9 +66,7 @@ def cover_image(path: Path) -> tuple[str, str, bytes]:
 def test_metadata_cover_and_spine_are_read_back(tmp_path: Path):
     path = tmp_path / "book.epub"
 
-    write_epub(
-        NOVEL, [chapter(3), chapter(4), chapter(10)], Cover(PNG, "image/png"), path
-    )
+    write_epub(a_book(3, 4, 10, cover=Cover(PNG, "image/png")), path)
 
     book = epub.read_epub(str(path))
     assert metadata(book, "title") == ["Salt & Lanterns <Draft>"]
@@ -71,8 +75,8 @@ def test_metadata_cover_and_spine_are_read_back(tmp_path: Path):
         "A ferry crosses a dry sea.\n\nNobody asks where it goes."
     ]
     assert metadata(book, "subject") == ["Fantasy", "Mystery"]
-    assert metadata(book, "source") == [NOVEL.url]
-    assert metadata(book, "identifier") == [NOVEL.url]
+    assert metadata(book, "source") == [BOOK.source_url]
+    assert metadata(book, "identifier") == [BOOK.identifier]
     assert metadata(book, "language") == ["en"]
 
     (cover,) = book.get_items_of_type(ebooklib.ITEM_COVER)
@@ -93,7 +97,7 @@ def test_metadata_cover_and_spine_are_read_back(tmp_path: Path):
 def test_chapter_document_has_the_title_as_heading_and_the_chapter_text(tmp_path: Path):
     path = tmp_path / "book.epub"
 
-    write_epub(NOVEL, [chapter(3)], None, path)
+    write_epub(a_book(3), path)
 
     body = body_text(epub.read_epub(str(path)), "chapter-00003.xhtml")
     assert "<h1>Chapter 3: Tide &lt;3&gt; &amp; Salt</h1>" in body
@@ -103,7 +107,7 @@ def test_chapter_document_has_the_title_as_heading_and_the_chapter_text(tmp_path
 def test_title_page_shows_the_novel_facts(tmp_path: Path):
     path = tmp_path / "book.epub"
 
-    write_epub(NOVEL, [chapter(1)], None, path)
+    write_epub(a_book(1), path)
 
     body = body_text(epub.read_epub(str(path)), "title.xhtml")
     for expected in (
@@ -113,7 +117,7 @@ def test_title_page_shows_the_novel_facts(tmp_path: Path):
         "Fantasy, Mystery",
         "<p>A ferry crosses a dry sea.</p>",
         "<p>Nobody asks where it goes.</p>",
-        f'href="{NOVEL.url}"',
+        f'href="{BOOK.source_url}"',
     ):
         assert expected in body
 
@@ -121,11 +125,11 @@ def test_title_page_shows_the_novel_facts(tmp_path: Path):
 def test_contents_list_links_every_chapter_in_order(tmp_path: Path):
     path = tmp_path / "book.epub"
 
-    write_epub(NOVEL, [chapter(1), chapter(2)], None, path)
+    write_epub(a_book(1, 2), path)
 
     book = epub.read_epub(str(path))
     assert [(link.href, link.title) for link in book.toc] == [
-        ("title.xhtml", NOVEL.title),
+        ("title.xhtml", BOOK.title),
         ("chapter-00001.xhtml", "Chapter 1: Tide <1> & Salt"),
         ("chapter-00002.xhtml", "Chapter 2: Tide <2> & Salt"),
     ]
@@ -134,7 +138,7 @@ def test_contents_list_links_every_chapter_in_order(tmp_path: Path):
 def test_book_without_a_cover_has_no_cover_item(tmp_path: Path):
     path = tmp_path / "book.epub"
 
-    write_epub(NOVEL, [chapter(1)], None, path)
+    write_epub(a_book(1), path)
 
     book = epub.read_epub(str(path))
     assert list(book.get_items_of_type(ebooklib.ITEM_COVER)) == []
@@ -146,10 +150,10 @@ def test_write_replaces_an_existing_file_and_leaves_no_other_file(tmp_path: Path
     path.parent.mkdir()
     path.write_bytes(b"old")
 
-    write_epub(NOVEL, [chapter(1)], None, path)
+    write_epub(a_book(1), path)
 
     assert [entry.name for entry in path.parent.iterdir()] == ["book.epub"]
-    assert metadata(epub.read_epub(str(path)), "title") == [NOVEL.title]
+    assert metadata(epub.read_epub(str(path)), "title") == [BOOK.title]
 
 
 def test_failed_write_keeps_the_existing_file(tmp_path: Path):
@@ -158,7 +162,7 @@ def test_failed_write_keeps_the_existing_file(tmp_path: Path):
     unwritable_cover = Cover(data=object(), media_type="image/png")
 
     with pytest.raises(TypeError):
-        write_epub(NOVEL, [chapter(1)], unwritable_cover, path)
+        write_epub(a_book(1, cover=unwritable_cover), path)
 
     assert path.read_bytes() == b"old"
     assert [entry.name for entry in tmp_path.iterdir()] == ["book.epub"]
@@ -167,7 +171,7 @@ def test_failed_write_keeps_the_existing_file(tmp_path: Path):
 def test_cover_page_is_in_the_reading_order(tmp_path: Path):
     path = tmp_path / "book.epub"
 
-    write_epub(NOVEL, [chapter(1)], Cover(PNG, "image/png"), path)
+    write_epub(a_book(1, cover=Cover(PNG, "image/png")), path)
 
     book = epub.read_epub(str(path))
     assert [linear for _, linear in book.spine] == ["yes", "yes", "yes", "yes"]
@@ -187,7 +191,7 @@ def test_cover_media_type_comes_from_the_bytes(
 ):
     path = tmp_path / "book.epub"
 
-    write_epub(NOVEL, [chapter(1)], cover_from_bytes(data), path)
+    write_epub(a_book(1, cover=cover_from_bytes(data)), path)
 
     assert cover_image(path) == (file_name, media_type, data)
 

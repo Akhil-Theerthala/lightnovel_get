@@ -24,7 +24,7 @@ from rich.table import Table
 from rich.text import Text
 
 from lightnovel_get import __version__
-from lightnovel_get.epub import cover_from_bytes, write_epub
+from lightnovel_get.epub import Book, BookChapter, cover_from_bytes, write_epub
 from lightnovel_get.fetch import BotCheckError, Fetcher, FetchError, NotFoundError
 from lightnovel_get.model import (
     SELECTION_FORMS,
@@ -139,7 +139,7 @@ def _run(
     if done:
         target = _target(output, novel, saved, numbers)
         try:
-            write_epub(novel, done, cover, target)
+            write_epub(_book(novel, done, cover), target)
         except OSError as error:
             _say(err, f"The file {target} was not written: {error}", style="red")
             return 1
@@ -299,6 +299,29 @@ def _download_cover(fetcher: Fetcher, url: str, err: Console) -> Cover | None:
         reason = f"The file {url} is not a JPEG, PNG, GIF or WebP image."
     _say(err, f"Warning: the book will have no cover. {reason}", style="yellow")
     return None
+
+
+def _book(novel: Novel, chapters: Sequence[Chapter], cover: Cover | None) -> Book:
+    return Book(
+        identifier=novel.url,
+        title=novel.title,
+        language="en",
+        authors=novel.authors,
+        genres=novel.genres,
+        status=novel.status,
+        description=novel.description,
+        source_url=novel.url,
+        cover=cover,
+        chapters=tuple(
+            BookChapter(
+                f"chapter-{chapter.ref.number:05d}.xhtml",
+                chapter.ref.title,
+                chapter.html,
+            )
+            for chapter in chapters
+        ),
+        total=novel.chapter_count,
+    )
 
 
 def _download(

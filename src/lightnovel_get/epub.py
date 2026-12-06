@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Sequence
+from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 
 from ebooklib import epub
 
-from lightnovel_get.model import Chapter, Cover, Novel
+from lightnovel_get.model import Cover
 
 _CSS = """\
 body { margin: 5%; line-height: 1.5; }
@@ -26,6 +26,28 @@ _COVER_SIGNATURES = {
 }
 
 
+@dataclass(frozen=True)
+class BookChapter:
+    file_name: str
+    title: str
+    body: str
+
+
+@dataclass(frozen=True)
+class Book:
+    identifier: str
+    title: str
+    language: str
+    authors: tuple[str, ...]
+    genres: tuple[str, ...]
+    status: str | None
+    description: str
+    source_url: str
+    cover: Cover | None
+    chapters: tuple[BookChapter, ...]
+    total: int
+
+
 def cover_from_bytes(data: bytes) -> Cover | None:
     for media_type, signature in _COVER_SIGNATURES.items():
         if signature.match(data):
@@ -33,53 +55,52 @@ def cover_from_bytes(data: bytes) -> Cover | None:
     return None
 
 
-def write_epub(
-    novel: Novel, chapters: Sequence[Chapter], cover: Cover | None, path: Path
-) -> None:
-    book = epub.EpubBook()
-    book.set_identifier(novel.url)
-    book.set_title(novel.title)
-    book.set_language("en")
-    for author in novel.authors:
-        book.add_author(author)
-    if novel.description:
-        book.add_metadata("DC", "description", novel.description)
-    for genre in novel.genres:
-        book.add_metadata("DC", "subject", genre)
-    book.add_metadata("DC", "source", novel.url)
+def write_epub(book: Book, path: Path) -> None:
+    cover = book.cover
+    package = epub.EpubBook()
+    package.set_identifier(book.identifier)
+    package.set_title(book.title)
+    package.set_language(book.language)
+    for author in book.authors:
+        package.add_author(author)
+    if book.description:
+        package.add_metadata("DC", "description", book.description)
+    for genre in book.genres:
+        package.add_metadata("DC", "subject", genre)
+    package.add_metadata("DC", "source", book.source_url)
     if cover is not None:
-        book.set_cover(cover.file_name, cover.data, create_page=False)
+        package.set_cover(cover.file_name, cover.data, create_page=False)
         cover_page = epub.EpubCoverHtml(image_name=cover.file_name)
         # ebooklib marks the cover page as non-linear, and epubcheck rejects a
         # non-linear page that no link reaches.
         cover_page.is_linear = True
-        book.add_item(cover_page)
+        package.add_item(cover_page)
 
     style = epub.EpubItem(
         uid="style", file_name="style.css", media_type="text/css", content=_CSS
     )
-    book.add_item(style)
+    package.add_item(style)
 
     title_page = epub.EpubHtml(
-        title=novel.title, file_name="title.xhtml", content=_title_page(novel)
+        title=book.title, file_name="title.xhtml", content=_title_page(book)
     )
     documents = [title_page]
-    for chapter in chapters:
+    for chapter in book.chapters:
         documents.append(
             epub.EpubHtml(
-                title=chapter.ref.title,
-                file_name=f"chapter-{chapter.ref.number:05d}.xhtml",
-                content=f"<h1>{escape(chapter.ref.title)}</h1>\n{chapter.html}",
+                title=chapter.title,
+                file_name=chapter.file_name,
+                content=f"<h1>{escape(chapter.title)}</h1>\n{chapter.body}",
             )
         )
     for document in documents:
         document.add_item(style)
-        book.add_item(document)
+        package.add_item(document)
 
-    book.toc = documents
-    book.add_item(epub.EpubNcx())
-    book.add_item(epub.EpubNav(title="Contents"))
-    book.spine = [
+    package.toc = documents
+    package.add_item(epub.EpubNcx())
+    package.add_item(epub.EpubNav(title="Contents"))
+    package.spine = [
         *(["cover"] if cover is not None else []),
         title_page,
         "nav",
@@ -91,20 +112,20 @@ def write_epub(
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         # Without this option, ebooklib returns False on a write failure and raises nothing.
-        epub.write_epub(str(partial), book, {"raise_exceptions": True})
+        epub.write_epub(str(partial), package, {"raise_exceptions": True})
         os.replace(partial, path)
     finally:
         partial.unlink(missing_ok=True)
 
 
-def _title_page(novel: Novel) -> str:
+def _title_page(book: Book) -> str:
     facts = [
-        ("Status", novel.status or ""),
-        ("Genres", ", ".join(novel.genres)),
+        ("Status", book.status or ""),
+        ("Genres", ", ".join(book.genres)),
     ]
-    parts = ['<section class="title-page">', f"<h1>{escape(novel.title)}</h1>"]
-    if novel.authors:
-        parts.append(f'<p class="authors">{escape(", ".join(novel.authors))}</p>')
+    parts = ['<section class="title-page">', f"<h1>{escape(book.title)}</h1>"]
+    if book.authors:
+        parts.append(f'<p class="authors">{escape(", ".join(book.authors))}</p>')
     parts.extend(
         f'<p class="facts">{label}: {escape(value)}</p>'
         for label, value in facts
@@ -112,10 +133,10 @@ def _title_page(novel: Novel) -> str:
     )
     parts.extend(
         f"<p>{escape(paragraph)}</p>"
-        for paragraph in novel.description.split("\n\n")
+        for paragraph in book.description.split("\n\n")
         if paragraph
     )
-    link = escape(novel.url, quote=True)
+    link = escape(book.source_url, quote=True)
     parts.append(f'<p class="facts">Source: <a href="{link}">{link}</a></p>')
     parts.append("</section>")
     return "\n".join(parts)
