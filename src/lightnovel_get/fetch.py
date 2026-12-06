@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import requests
@@ -21,6 +21,8 @@ _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _CHALLENGE_MARKERS = ("<title>just a moment...</title>", "/cdn-cgi/challenge-platform/")
 _LOGIN_PATH = re.compile(r"/(?:login|auth)(?![a-z])", re.IGNORECASE)
 _FRACTION = re.compile(r"\s*(\d*\.\d+|\d+\.)\s*")
+_MAX_REDIRECTS = 5
+_TOO_MANY_REDIRECTS = f"the site sent more than {_MAX_REDIRECTS} redirects"
 _LOST = (
     requests.Timeout,
     requests.ConnectionError,
@@ -147,7 +149,8 @@ class Fetcher:
         self._on_wait = on_wait
         self._session = requests.Session()
         self._session.headers["User-Agent"] = f"{AGENT}/{__version__}"
-        self._hosts: dict[str, _Host] = {}
+        self._paces: dict[str, _Pace] = {}
+        self._rules: dict[str, RobotFileParser] = {}
 
     def text(self, url: str) -> str:
         response = self._get(url)
@@ -160,21 +163,32 @@ class Fetcher:
         return self._get(url).content
 
     def _get(self, url: str) -> requests.Response:
-        host = self._host(url)
-        if not host.robots.can_fetch(AGENT, url):
-            raise RobotsError(url, "does not permit this address")
+        for hop in range(_MAX_REDIRECTS + 1):
+            if not self._robots(url).can_fetch(AGENT, url):
+                raise RobotsError(url, "does not permit this address")
+            response = self._answer(url)
+            target = _redirect(response, url)
+            if target is None:
+                return response
+            if hop == _MAX_REDIRECTS:
+                break
+            url = target
+        raise FetchError(url, _TOO_MANY_REDIRECTS)
+
+    def _answer(self, url: str) -> requests.Response:
         attempts = self._retries + 1
         for attempt in range(attempts):
             try:
-                response = self._send(host, url)
+                response = self._send(url)
             except _LOST as error:
                 failure, wait = _describe(error), None
             except requests.RequestException as error:
                 raise FetchError(url, str(error)) from error
             else:
+                final = _redirect(response, url) or url
                 head = response.content[:1024].decode("utf-8", "replace")
                 decision = classify(
-                    response.status_code, response.headers, url, response.url, head
+                    response.status_code, response.headers, url, final, head
                 )
                 if decision is None:
                     return response
@@ -197,42 +211,65 @@ class Fetcher:
             self._sleep(wait)
         raise FetchError(url, f"{failure} (after {attempts} attempts)")
 
-    def _host(self, url: str) -> _Host:
-        parts = urlsplit(url)
-        origin = f"{parts.scheme}://{parts.netloc}"
-        if origin not in self._hosts:
-            self._hosts[origin] = self._read_robots(origin, url, parts.hostname)
-        return self._hosts[origin]
+    def _robots(self, url: str) -> RobotFileParser:
+        origin = _origin(url)
+        if origin not in self._rules:
+            self._rules[origin] = self._read_robots(origin, url)
+        return self._rules[origin]
 
-    def _read_robots(self, origin: str, url: str, hostname: str | None) -> _Host:
-        host = _Host(RobotFileParser(), self._delay)
-        try:
-            response = self._send(host, origin + "/robots.txt")
-        except requests.RequestException as error:
-            raise RobotsError(url, f"could not be read: {_describe(error)}") from error
+    def _read_robots(self, origin: str, url: str) -> RobotFileParser:
+        address = origin + "/robots.txt"
+        for hop in range(_MAX_REDIRECTS + 1):
+            try:
+                response = self._send(address)
+            except requests.RequestException as error:
+                reason = f"could not be read: {_describe(error)}"
+                raise RobotsError(url, reason) from error
+            target = _redirect(response, address)
+            if target is None:
+                break
+            if hop == _MAX_REDIRECTS:
+                raise RobotsError(url, f"could not be read: {_TOO_MANY_REDIRECTS}")
+            address = target
         if response.status_code >= 500:
             raise RobotsError(url, f"could not be read: HTTP {response.status_code}")
         lines = response.text.splitlines() if response.ok else []
-        host.robots.parse([_whole_crawl_delay(line) for line in lines])
-        floor = 0.0 if hostname in _LOCAL_HOSTS else MIN_DELAY
-        crawl_delay = float(host.robots.crawl_delay(AGENT) or 0)
-        host.interval = max(self._delay, floor, crawl_delay)
-        return host
+        robots = RobotFileParser()
+        robots.parse([_whole_crawl_delay(line) for line in lines])
+        pace = self._pace(origin)
+        pace.interval = max(pace.interval, float(robots.crawl_delay(AGENT) or 0))
+        return robots
 
-    def _send(self, host: _Host, url: str) -> requests.Response:
-        if host.last_start is not None:
-            wait = host.last_start + host.interval - self._clock()
+    def _pace(self, url: str) -> _Pace:
+        origin = _origin(url)
+        if origin not in self._paces:
+            floor = 0.0 if urlsplit(url).hostname in _LOCAL_HOSTS else MIN_DELAY
+            self._paces[origin] = _Pace(max(self._delay, floor))
+        return self._paces[origin]
+
+    def _send(self, url: str) -> requests.Response:
+        pace = self._pace(url)
+        if pace.last_start is not None:
+            wait = pace.last_start + pace.interval - self._clock()
             if wait > 0:
                 self._sleep(wait)
-        host.last_start = self._clock()
-        return self._session.get(url, timeout=self._timeout)
+        pace.last_start = self._clock()
+        return self._session.get(url, timeout=self._timeout, allow_redirects=False)
 
 
 @dataclass
-class _Host:
-    robots: RobotFileParser
+class _Pace:
     interval: float
     last_start: float | None = None
+
+
+def _origin(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _redirect(response: requests.Response, url: str) -> str | None:
+    return urljoin(url, response.headers["Location"]) if response.is_redirect else None
 
 
 def _whole_crawl_delay(line: str) -> str:

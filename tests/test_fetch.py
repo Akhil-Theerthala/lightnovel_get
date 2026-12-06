@@ -559,7 +559,145 @@ def test_a_login_redirect_stops_with_no_second_try(serve):
     )
     fetcher, _ = quiet_fetcher(delay=0)
 
-    with pytest.raises(LoginWallError):
+    with pytest.raises(LoginWallError) as raised:
         fetcher.text(server.url + "/5")
 
-    assert server.paths == ["/robots.txt", "/5", "/auth/login"]
+    assert raised.value.url == server.url + "/5"
+    assert server.paths == ["/robots.txt", "/5"]
+
+
+def moved(location: str, status: int = 302) -> Reply:
+    return Reply(status=status, headers={"Location": location})
+
+
+def test_a_redirect_is_a_new_request_through_the_interval(serve):
+    server = serve(moved("/m/x"), moved("y"), Reply(body=b"y"))
+    fetcher, sleeps = quiet_fetcher(delay=1.0)
+
+    assert fetcher.text(server.url + "/n/a") == "y"
+
+    assert server.paths == ["/robots.txt", "/n/a", "/m/x", "/m/y"]
+    assert sleeps == [1.0, 1.0, 1.0]
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_each_redirect_status_is_followed(serve, status):
+    server = serve(moved("/b", status), Reply(body=b"b"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.content(server.url + "/a") == b"b"
+
+    assert server.paths == ["/robots.txt", "/a", "/b"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        Reply(status=302, body=b"moved"),
+        Reply(status=300, body=b"moved", headers={"Location": "/b"}),
+    ],
+)
+def test_an_answer_that_is_not_a_redirect_is_returned(serve, reply):
+    server = serve(reply, Reply(body=b"late"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/a") == "moved"
+
+    assert server.paths == ["/robots.txt", "/a"]
+
+
+def test_a_redirect_to_a_disallowed_path_stops_with_no_request(serve):
+    rules = robots("User-agent: *\nDisallow: /secret/\n")
+    server = serve(moved("/secret/x"), Reply(body=b"secret"), robots=rules)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/p")
+
+    assert raised.value.url == server.url + "/secret/x"
+    assert server.paths == ["/robots.txt", "/p"]
+
+
+def test_a_redirect_to_a_second_host_reads_its_robots_txt_and_interval(serve):
+    second = serve(Reply(body=b"other"))
+    first = serve(moved(second.url + "/x"))
+    fetcher, sleeps = quiet_fetcher(delay=1.0)
+
+    assert fetcher.text(first.url + "/p") == "other"
+
+    assert first.paths == ["/robots.txt", "/p"]
+    assert second.paths == ["/robots.txt", "/x"]
+    assert sleeps == [1.0, 1.0]
+
+
+def test_a_redirect_to_a_second_host_follows_its_robots_txt(serve):
+    second = serve(Reply(body=b"late"), robots=robots("User-agent: *\nDisallow: /\n"))
+    first = serve(moved(second.url + "/x"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError):
+        fetcher.text(first.url + "/p")
+
+    assert first.paths == ["/robots.txt", "/p"]
+    assert second.paths == ["/robots.txt"]
+
+
+def test_five_redirects_give_the_last_answer(serve):
+    server = serve(*[moved(f"/{n + 1}") for n in range(5)], Reply(body=b"end"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.content(server.url + "/0") == b"end"
+
+    assert server.paths == ["/robots.txt", "/0", "/1", "/2", "/3", "/4", "/5"]
+
+
+def test_a_sixth_redirect_stops_with_a_fetch_error(serve):
+    server = serve(*[moved(f"/{n + 1}") for n in range(6)], Reply(body=b"late"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(server.url + "/0")
+
+    assert not isinstance(raised.value, BlockedError)
+    assert raised.value.url == server.url + "/5"
+    assert "more than 5 redirects" in raised.value.reason
+    assert server.paths == ["/robots.txt", "/0", "/1", "/2", "/3", "/4", "/5"]
+
+
+def test_a_robots_txt_redirect_is_followed_through_the_interval(serve, novel_test):
+    rules = robots("User-agent: *\nDisallow: /secret/\n")
+    server = serve(rules, Reply(body=b"open"), robots=moved("/real-robots.txt", 301))
+    site = server.url.replace("127.0.0.1", "novel.test")
+    fetcher, sleeps = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError):
+        fetcher.text(site + "/secret/x")
+    assert fetcher.text(site + "/open") == "open"
+
+    assert server.paths == ["/robots.txt", "/real-robots.txt", "/open"]
+    assert sleeps == [0.5, 0.5]
+
+
+def test_five_robots_txt_redirects_give_the_last_file(serve):
+    hops = [moved(f"/r{n + 1}") for n in range(1, 5)]
+    rules = robots("User-agent: *\nDisallow: /secret/\n")
+    server = serve(*hops, rules, Reply(body=b"open"), robots=moved("/r1"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError):
+        fetcher.text(server.url + "/secret/x")
+    assert fetcher.text(server.url + "/open") == "open"
+
+    assert server.paths == ["/robots.txt", "/r1", "/r2", "/r3", "/r4", "/r5", "/open"]
+
+
+def test_a_sixth_robots_txt_redirect_stops(serve):
+    server = serve(Reply(body=b"late"), robots=moved("/robots.txt"))
+    fetcher, sleeps = quiet_fetcher(delay=1.0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/page")
+
+    assert "more than 5 redirects" in raised.value.reason
+    assert server.paths == ["/robots.txt"] * 6
+    assert sleeps == [1.0] * 5
