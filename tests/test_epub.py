@@ -1,3 +1,5 @@
+import os
+import stat
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -165,6 +167,60 @@ def test_failed_write_keeps_the_existing_file(tmp_path: Path):
 
     assert path.read_bytes() == b"old"
     assert [entry.name for entry in tmp_path.iterdir()] == ["book.epub"]
+
+
+def test_the_book_and_then_its_folder_are_synced_around_the_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "book.epub"
+    events: list[str] = []
+    fsync, replace_file = os.fsync, os.replace
+
+    def record_fsync(fd: int) -> None:
+        kind = "folder" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file"
+        events.append(f"fsync {kind}")
+        fsync(fd)
+
+    def record_replace(source: str | Path, target: str | Path) -> None:
+        events.append(f"replace {Path(source).name} with {Path(target).name}")
+        replace_file(source, target)
+
+    monkeypatch.setattr(os, "fsync", record_fsync)
+    monkeypatch.setattr(os, "replace", record_replace)
+
+    write_epub(a_book(1), path)
+
+    assert events == [
+        "fsync file",
+        "replace .book.epub.part with book.epub",
+        "fsync folder",
+    ]
+
+
+def test_each_entry_except_mimetype_is_deflated(tmp_path: Path):
+    path = tmp_path / "book.epub"
+
+    write_epub(a_book(1, 2, cover=Cover(PNG, "image/png")), path)
+
+    with zipfile.ZipFile(path) as archive:
+        entries = archive.infolist()
+    assert len(entries) > 5
+    assert {
+        entry.filename: entry.compress_type
+        for entry in entries
+        if entry.filename != "mimetype"
+    } == {entry.filename: zipfile.ZIP_DEFLATED for entry in entries[1:]}
+
+
+def test_mimetype_is_the_first_entry_and_is_stored(tmp_path: Path):
+    path = tmp_path / "book.epub"
+
+    write_epub(a_book(1), path)
+
+    with zipfile.ZipFile(path) as archive:
+        first = archive.infolist()[0]
+        assert archive.read(first) == b"application/epub+zip"
+    assert (first.filename, first.compress_type) == ("mimetype", zipfile.ZIP_STORED)
 
 
 @pytest.mark.parametrize("cover", [None, Cover(PNG, "image/png")])

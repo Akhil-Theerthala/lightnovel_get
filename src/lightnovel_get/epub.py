@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import zipfile
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
@@ -55,6 +56,13 @@ def cover_from_bytes(data: bytes) -> Cover | None:
     return None
 
 
+class _DeflatedWriter(epub.EpubWriter):
+    def zipinfo(self, name: str) -> zipfile.ZipInfo:
+        info = super().zipinfo(name)
+        info.compress_type = zipfile.ZIP_DEFLATED
+        return info
+
+
 def write_epub(book: Book, path: Path) -> None:
     package = epub.EpubBook()
     package.set_identifier(book.identifier)
@@ -100,9 +108,18 @@ def write_epub(book: Book, path: Path) -> None:
     partial = path.with_name(f".{path.name}.part")
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        # Without this option, ebooklib returns False on a write failure and raises nothing.
-        epub.write_epub(str(partial), package, {"raise_exceptions": True})
+        with partial.open("wb") as file:
+            writer = _DeflatedWriter(file, package)
+            writer.process()
+            writer.write()
+            file.flush()
+            os.fsync(file.fileno())
         os.replace(partial, path)
+        folder = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
     finally:
         partial.unlink(missing_ok=True)
 
