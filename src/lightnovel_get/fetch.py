@@ -191,10 +191,10 @@ class Fetcher:
         parts = urlsplit(url)
         origin = f"{parts.scheme}://{parts.netloc}"
         if origin not in self._hosts:
-            self._hosts[origin] = self._visit(origin, url, parts.hostname)
+            self._hosts[origin] = self._read_robots(origin, url, parts.hostname)
         return self._hosts[origin]
 
-    def _visit(self, origin: str, url: str, hostname: str | None) -> _Host:
+    def _read_robots(self, origin: str, url: str, hostname: str | None) -> _Host:
         host = _Host(RobotFileParser(), self._delay)
         try:
             response = self._send(host, origin + "/robots.txt")
