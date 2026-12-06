@@ -16,6 +16,8 @@ from bs4 import BeautifulSoup
 from novelfull_pages import SLUG, chapter_path, chapter_title
 from support import PNG, FixtureServer
 
+from lightnovel_get.fetch import BotCheckError, classify
+
 SITE_SCRIPT = Path(__file__).with_name("fixture_site.py")
 
 
@@ -171,3 +173,54 @@ def test_each_request_is_one_line_in_the_log(tmp_path):
     assert [line["status"] for line in lines] == [200, 200, 404, 404]
     times = [line["t"] for line in lines]
     assert times == sorted(times) and all(isinstance(t, float) for t in times)
+
+
+def get(server: FixtureServer, path: str, **options) -> requests.Response:
+    return requests.get(server.url + path, timeout=10, **options)
+
+
+def test_challenge_page_flag_sends_the_page_with_no_header(start_site):
+    server = start_site("--challenge-page", "2")
+
+    before = get(server, chapter_path(1))
+    at = get(server, chapter_path(2))
+    later = [get(server, path) for path in (chapter_path(1), f"/{SLUG}.html")]
+
+    assert before.status_code == 200
+    for reply in (at, *later):
+        assert reply.status_code == 503
+        assert "cf-mitigated" not in reply.headers
+        decision = classify(503, reply.headers, reply.url, reply.url, reply.text)
+        assert isinstance(decision, BotCheckError)
+
+
+def test_login_wall_flag_redirects_to_the_login_page(start_site):
+    server = start_site("--login-wall", "2")
+
+    before = get(server, chapter_path(1), allow_redirects=False)
+    at = get(server, chapter_path(2), allow_redirects=False)
+    login = get(server, at.headers.get("Location", "/"))
+
+    assert before.status_code == 200
+    assert at.status_code == 302
+    assert at.headers["Location"] == "/auth/login"
+    assert login.status_code == 200
+
+
+def test_robots_flag_serves_the_file(start_site, tmp_path):
+    rules = tmp_path / "robots.txt"
+    rules.write_text(f"User-agent: *\nDisallow: /{SLUG}/\n")
+    plain = start_site()
+    with_rules = start_site("--robots", str(rules))
+
+    assert get(plain, "/robots.txt").status_code == 404
+    reply = get(with_rules, "/robots.txt")
+    assert reply.status_code == 200
+    assert reply.text == rules.read_text()
+
+
+def test_robots_status_flag_answers_robots_with_the_status(start_site):
+    server = start_site("--robots-status", "503")
+
+    assert get(server, "/robots.txt").status_code == 503
+    assert get(server, chapter_path(1)).status_code == 200

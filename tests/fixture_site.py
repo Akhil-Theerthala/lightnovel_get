@@ -16,12 +16,16 @@ from novelfull_pages import chapter_page, chapter_path, chapter_title, site
 from support import PNG, FixtureServer, Reply
 
 COVER_PATH = "/uploads/thumbs/lantern-archivist.jpg"
+LOGIN_PATH = "/auth/login"
 HTML = {"Content-Type": "text/html; charset=utf-8"}
 CHALLENGE = Reply(
     status=403,
     body=b"<!DOCTYPE html><title>Just a moment...</title>",
     headers={**HTML, "cf-mitigated": "challenge"},
 )
+CHALLENGE_PAGE = Reply(status=503, body=CHALLENGE.body, headers=HTML)
+LOGIN_WALL = Reply(status=302, headers={"Location": LOGIN_PATH})
+LOGIN_PAGE = b"<!DOCTYPE html><title>Log in</title><form>Log in</form>"
 
 
 def _empty_chapter() -> bytes:
@@ -47,6 +51,10 @@ class Faults:
     empty: frozenset[int]
     no_cover: bool
     bad_title: int | None
+    challenge_page: int | None
+    login_wall: int | None
+    robots: bytes | None
+    robots_status: int | None
 
 
 class FixtureSite:
@@ -59,16 +67,24 @@ class FixtureSite:
             chapter_path(number): number for number in range(1, chapters + 1)
         }
         self._faults = faults
+        self._pages[LOGIN_PATH] = LOGIN_PAGE
+        if faults.robots is not None:
+            self._pages["/robots.txt"] = faults.robots
         self._requests: Counter[int] = Counter()
-        self._challenged = False
+        self._blocked: Reply | None = None
 
     def respond(self, path: str) -> Reply:
         number = self._numbers.get(path)
         if number is not None:
             self._requests[number] += 1
-            self._challenged |= number == self._faults.challenge
-        if self._challenged:
-            return CHALLENGE
+            if number == self._faults.challenge:
+                self._blocked = CHALLENGE
+            if number == self._faults.challenge_page:
+                self._blocked = CHALLENGE_PAGE
+        if self._blocked is not None:
+            return self._blocked
+        if path == "/robots.txt" and self._faults.robots_status is not None:
+            return Reply(status=self._faults.robots_status)
         if number is not None and (fault := self._chapter_fault(number)):
             return fault
         if path == COVER_PATH and not self._faults.no_cover:
@@ -78,6 +94,8 @@ class FixtureSite:
         return Reply(status=404)
 
     def _chapter_fault(self, number: int) -> Reply | None:
+        if number == self._faults.login_wall:
+            return LOGIN_WALL
         count = self._requests[number]
         failure = self._faults.fail.get(number)
         if failure is not None and (failure.times is None or count <= failure.times):
@@ -176,6 +194,27 @@ def _parser() -> argparse.ArgumentParser:
         metavar="POSITION",
         help="put the control character U+0001 into the title of the chapter",
     )
+    parser.add_argument(
+        "--challenge-page",
+        type=int,
+        metavar="POSITION",
+        help="answer the chapter and each later request with 503 and a challenge page",
+    )
+    parser.add_argument(
+        "--login-wall",
+        type=int,
+        metavar="POSITION",
+        help=f"answer the chapter with a redirect to {LOGIN_PATH}",
+    )
+    parser.add_argument(
+        "--robots", type=Path, metavar="FILE", help="serve FILE as /robots.txt"
+    )
+    parser.add_argument(
+        "--robots-status",
+        type=int,
+        metavar="STATUS",
+        help="answer /robots.txt with STATUS",
+    )
     return parser
 
 
@@ -188,6 +227,10 @@ def build(argv: Sequence[str]) -> FixtureServer:
         empty=frozenset(args.empty),
         no_cover=args.no_cover,
         bad_title=args.bad_title,
+        challenge_page=args.challenge_page,
+        login_wall=args.login_wall,
+        robots=args.robots.read_bytes() if args.robots is not None else None,
+        robots_status=args.robots_status,
     )
     novel_site = FixtureSite(args.chapters, faults)
     return FixtureServer(
