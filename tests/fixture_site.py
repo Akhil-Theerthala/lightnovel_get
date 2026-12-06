@@ -44,8 +44,6 @@ class Failure:
 
 @dataclass(frozen=True)
 class Faults:
-    """Planned faults, keyed by chapter number."""
-
     fail: dict[int, Failure]
     challenge: int | None
     retry_after: dict[int, int]
@@ -69,13 +67,11 @@ class FixtureSite:
         number = self._numbers.get(path)
         if number is not None:
             self._requests[number] += 1
-            self._challenged = self._challenged or number == self._faults.challenge
+            self._challenged |= number == self._faults.challenge
         if self._challenged:
             return CHALLENGE
-        if number is not None:
-            fault = self._chapter_fault(number)
-            if fault is not None:
-                return fault
+        if number is not None and (fault := self._chapter_fault(number)):
+            return fault
         if path == COVER_PATH and not self._faults.no_cover:
             return Reply(body=JPEG, headers={"Content-Type": "image/jpeg"})
         if path in self._pages:
@@ -180,9 +176,9 @@ def build(argv: Sequence[str]) -> FixtureServer:
         empty=frozenset(args.empty),
         no_cover=args.no_cover,
     )
-    fixture_site = FixtureSite(args.chapters, faults)
+    novel_site = FixtureSite(args.chapters, faults)
     return FixtureServer(
-        fixture_site.respond, port=args.port, latency=args.latency, log=args.log
+        novel_site.respond, port=args.port, latency=args.latency, log=args.log
     )
 
 
