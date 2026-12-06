@@ -309,7 +309,11 @@ def _download_cover(fetcher: Fetcher, novel: Novel, err: Console) -> Cover | Non
     try:
         cover = cover_from_bytes(fetcher.content(url))
     except (BotCheckError, LoginWallError) as error:
-        if same_origin(error.url, novel.url):
+        try:
+            on_novel_origin = same_origin(error.url, novel.url)
+        except FetchError:
+            on_novel_origin = True
+        if on_novel_origin:
             raise
         reason = _explain(error)
     except RobotsError as error:

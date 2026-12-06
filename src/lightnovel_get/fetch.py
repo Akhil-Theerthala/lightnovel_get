@@ -300,16 +300,11 @@ class _Address:
 
 
 def _address(url: str) -> _Address:
-    # Each later step reads the form that requests sends. Requests takes the host of the
-    # connection from urlsplit of this form, and urllib3 refuses at connect time a host
-    # that the idna codec cannot encode.
-    prepared = requests.PreparedRequest()
     try:
-        prepared.prepare_url(url, None)
-        normal = prepared.url or ""
+        normal = _form_that_requests_sends(url)
         parts = urlsplit(normal)
         port = parts.port
-        (parts.hostname or "").encode("idna")
+        _refuse_a_host_that_urllib3_refuses(parts.hostname or "")
     except ValueError as error:
         raise FetchError(url, _UNREADABLE_ADDRESS) from error
     if parts.scheme not in _DEFAULT_PORTS:
@@ -320,6 +315,16 @@ def _address(url: str) -> _Address:
         raise FetchError(url, _UNREADABLE_ADDRESS)
     port = _DEFAULT_PORTS[parts.scheme] if port is None else port
     return _Address(normal, parts.scheme, parts.netloc, parts.hostname.lower(), port)
+
+
+def _form_that_requests_sends(url: str) -> str:
+    prepared = requests.PreparedRequest()
+    prepared.prepare_url(url, None)
+    return prepared.url or ""
+
+
+def _refuse_a_host_that_urllib3_refuses(host: str) -> None:
+    host.encode("idna")
 
 
 def _redirect(response: requests.Response, url: str) -> _Address | None:
@@ -365,9 +370,4 @@ def _describe(error: Exception) -> str:
 
 
 def same_origin(first: str, second: str) -> bool:
-    try:
-        return _address(first).origin == _address(second).origin
-    except FetchError:
-        # The cover rule stops the run when it cannot compare, so a host that blocked
-        # the tool gets no later request.
-        return True
+    return _address(first).origin == _address(second).origin

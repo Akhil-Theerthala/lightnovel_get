@@ -1212,7 +1212,8 @@ def test_the_origin_of_an_address_ignores_the_letter_case_and_the_default_port()
     assert not same_origin("http://h/x", "https://h/x")
     assert not same_origin("http://h:8080/x", "http://h/x")
     assert not same_origin("http://h:443/x", "https://h/x")
-    assert same_origin("http://[::1", "http://h/x")
+    with pytest.raises(FetchError):
+        same_origin("http://[::1", "http://h/x")
 
 
 def test_the_largest_crawl_delay_of_two_origins_of_one_host_applies():
