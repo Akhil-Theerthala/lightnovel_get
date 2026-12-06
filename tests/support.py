@@ -47,6 +47,7 @@ class FixtureServer:
     ) -> None:
         self.paths: list[str] = []
         self.user_agents: list[str] = []
+        self.authorizations: list[str | None] = []
         self._lock = threading.Lock()
         self._started = time.monotonic()
         server = self
@@ -58,6 +59,7 @@ class FixtureServer:
                 with server._lock:
                     reply = respond(self.path)
                     user_agent = self.headers.get("User-Agent", "")
+                    server.authorizations.append(self.headers.get("Authorization"))
                     server._record(self.path, user_agent, reply, arrived)
                 self.send_response(reply.status)
                 for name, value in reply.headers.items():

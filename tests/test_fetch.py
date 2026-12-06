@@ -1454,3 +1454,35 @@ def test_localhost_with_a_dot_at_its_end_is_this_machine():
         (0.0, "http://localhost.:8000/a"),
         (0.0, "http://localhost.:8000/b"),
     ]
+
+
+@pytest.mark.parametrize("entry", ["machine 127.0.0.1", "default"])
+def test_the_tool_sends_no_password_from_a_netrc_file(
+    serve, tmp_path, monkeypatch, entry
+):
+    netrc = tmp_path / "netrc"
+    netrc.write_text(f"{entry} login reader password hidden\n")
+    monkeypatch.setenv("NETRC", str(netrc))
+    server = serve(Reply(body=b"open"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/a") == "open"
+
+    assert server.paths == ["/robots.txt", "/a"]
+    assert server.authorizations == [None, None]
+
+
+def test_the_tool_sends_its_requests_through_the_proxy_of_the_environment(
+    serve, novel_test, monkeypatch
+):
+    proxy = serve(Reply(status=404), Reply(body=b"open"))
+    monkeypatch.setenv("http_proxy", proxy.url)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    site = f"http://novel.test:{port_of(proxy)}"
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(site + "/a") == "open"
+
+    assert proxy.paths == [site + "/robots.txt", site + "/a"]
+    assert set(novel_test) == {"127.0.0.1"}

@@ -158,6 +158,8 @@ class Fetcher:
         self._on_wait = on_wait
         self._session = _Session()
         self._session.headers["User-Agent"] = f"{AGENT}/{__version__}"
+        # With no auth set, Session.prepare_request sends the password of a netrc file.
+        self._session.auth = lambda request: request
         self._paces: dict[str, _Pace] = {}
         self._rules: dict[tuple[str, str, int], RobotFileParser] = {}
 
