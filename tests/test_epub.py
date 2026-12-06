@@ -85,7 +85,6 @@ def test_metadata_cover_and_spine_are_read_back(tmp_path: Path):
     assert cover.get_content() == PNG
 
     assert spine_documents(book) == [
-        "cover.xhtml",
         "title.xhtml",
         "nav.xhtml",
         "chapter-00003.xhtml",
@@ -168,13 +167,28 @@ def test_failed_write_keeps_the_existing_file(tmp_path: Path):
     assert [entry.name for entry in tmp_path.iterdir()] == ["book.epub"]
 
 
-def test_cover_page_is_in_the_reading_order(tmp_path: Path):
+@pytest.mark.parametrize("cover", [None, Cover(PNG, "image/png")])
+def test_the_spine_starts_with_title_and_nav_with_and_without_a_cover(
+    tmp_path: Path, cover: Cover | None
+):
     path = tmp_path / "book.epub"
 
-    write_epub(a_book(1, cover=Cover(PNG, "image/png")), path)
+    write_epub(a_book(1, 2, cover=cover), path)
 
     book = epub.read_epub(str(path))
-    assert [linear for _, linear in book.spine] == ["yes", "yes", "yes", "yes"]
+    assert spine_documents(book) == [
+        "title.xhtml",
+        "nav.xhtml",
+        "chapter-00001.xhtml",
+        "chapter-00002.xhtml",
+    ]
+    documents = book.get_items_of_type(ebooklib.ITEM_DOCUMENT)
+    assert sorted(item.get_name() for item in documents) == [
+        "chapter-00001.xhtml",
+        "chapter-00002.xhtml",
+        "nav.xhtml",
+        "title.xhtml",
+    ]
 
 
 @pytest.mark.parametrize(

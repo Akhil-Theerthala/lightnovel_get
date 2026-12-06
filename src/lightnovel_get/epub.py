@@ -56,7 +56,6 @@ def cover_from_bytes(data: bytes) -> Cover | None:
 
 
 def write_epub(book: Book, path: Path) -> None:
-    cover = book.cover
     package = epub.EpubBook()
     package.set_identifier(book.identifier)
     package.set_title(book.title)
@@ -68,13 +67,8 @@ def write_epub(book: Book, path: Path) -> None:
     for genre in book.genres:
         package.add_metadata("DC", "subject", genre)
     package.add_metadata("DC", "source", book.source_url)
-    if cover is not None:
-        package.set_cover(cover.file_name, cover.data, create_page=False)
-        cover_page = epub.EpubCoverHtml(image_name=cover.file_name)
-        # ebooklib marks the cover page as non-linear, and epubcheck rejects a
-        # non-linear page that no link reaches.
-        cover_page.is_linear = True
-        package.add_item(cover_page)
+    if book.cover is not None:
+        package.set_cover(book.cover.file_name, book.cover.data, create_page=False)
 
     style = epub.EpubItem(
         uid="style", file_name="style.css", media_type="text/css", content=_CSS
@@ -100,12 +94,7 @@ def write_epub(book: Book, path: Path) -> None:
     package.toc = documents
     package.add_item(epub.EpubNcx())
     package.add_item(epub.EpubNav(title="Contents"))
-    package.spine = [
-        *(["cover"] if cover is not None else []),
-        title_page,
-        "nav",
-        *documents[1:],
-    ]
+    package.spine = [title_page, "nav", *documents[1:]]
 
     # A crash during the write leaves only this file, and the next run overwrites it.
     partial = path.with_name(f".{path.name}.part")

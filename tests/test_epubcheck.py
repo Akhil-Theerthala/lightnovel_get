@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from support import JPEG
@@ -41,10 +42,8 @@ def a_book(cover: Cover | None) -> Book:
     )
 
 
-def test_a_small_book_has_no_epubcheck_error(tmp_path):
-    book = tmp_path / "book.epub"
-    report = tmp_path / "epubcheck.json"
-    write_epub(a_book(cover_from_bytes(JPEG)), book)
+def assert_no_epubcheck_error(book: Path) -> None:
+    report = book.with_name("epubcheck.json")
 
     subprocess.run(["epubcheck", str(book), "--json", str(report)], check=False)
 
@@ -55,3 +54,17 @@ def test_a_small_book_has_no_epubcheck_error(tmp_path):
         if message["severity"] in ("FATAL", "ERROR")
     ]
     assert (result["checker"]["nFatal"], result["checker"]["nError"]) == (0, 0), errors
+
+
+def test_a_small_book_has_no_epubcheck_error(tmp_path):
+    book = tmp_path / "book.epub"
+    write_epub(a_book(cover_from_bytes(JPEG)), book)
+
+    assert_no_epubcheck_error(book)
+
+
+def test_a_book_with_no_cover_has_no_epubcheck_error(tmp_path):
+    book = tmp_path / "book.epub"
+    write_epub(a_book(None), book)
+
+    assert_no_epubcheck_error(book)
