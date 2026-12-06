@@ -48,13 +48,31 @@ def test_challenge_flag_sends_the_header(start_site):
 
     before = requests.get(server.url + chapter_path(1))
     at = requests.get(server.url + chapter_path(2))
-    after = requests.get(server.url + chapter_path(1))
+    later_paths = [chapter_path(1), f"/{SLUG}.html", fixture_site.COVER_PATH]
+    later = [requests.get(server.url + path) for path in later_paths]
 
     assert before.status_code == 200
     assert "cf-mitigated" not in before.headers
-    for reply in (at, after):
+    for reply in (at, *later):
         assert reply.status_code == 403
         assert reply.headers["cf-mitigated"] == "challenge"
+
+
+def test_chapters_flag_sets_the_number_of_chapters(start_site):
+    server = start_site("--chapters", "5")
+
+    assert statuses(server, chapter_path(5), 1) == [200]
+    assert statuses(server, chapter_path(6), 1) == [404]
+
+
+def test_latency_flag_delays_each_answer(start_site, tmp_path):
+    log = tmp_path / "requests.jsonl"
+    server = start_site("--latency", "0.2", "--log", str(log))
+
+    statuses(server, chapter_path(1), 2)
+
+    first, second = (json.loads(text)["t"] for text in log.read_text().splitlines())
+    assert second - first >= 0.2
 
 
 def test_retry_after_flag_sends_the_header_one_time(start_site):
