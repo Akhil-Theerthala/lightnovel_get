@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [
     { name = "Akhil Theerthala", email = "85566221+Akhil-Theerthala@users.noreply.github.com" }
 ]
-requires-python = ">=3.13"
+requires-python = ">=3.13.14"
 dependencies = [
     "beautifulsoup4>=4.15.0",
     "ebooklib>=0.21",
