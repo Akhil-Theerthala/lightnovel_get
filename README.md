@@ -89,11 +89,15 @@ novelfull.com asks for a wait of 30 seconds.
 
 A wait of more than 120 seconds stops the download.
 
-The interval is for each host name. The tool reads one robots.txt file for each scheme, host name and port, before the first request to them. Thus `http://novelfull.com` and `https://novelfull.com` have two robots.txt files and one interval. The default port of a scheme (80 for `http`, 443 for `https`) is the same as no port. When two robots.txt files of one host name give two `Crawl-delay` values, the tool uses the longer one.
+The interval is for each host name. The tool reads one robots.txt file for each scheme, host name and port, before the first request to them. Thus `http://novelfull.com` and `https://novelfull.com` have two robots.txt files and one interval. The default port of a scheme (80 for `http`, 443 for `https`) is the same as no port. When two robots.txt files of one host name give two `Crawl-delay` values, the tool uses the longer one. A host name with a dot at its end is the same host name. Thus `novelfull.com.` and `novelfull.com` have one interval and, for each scheme and port, one robots.txt file.
 
 The tool follows a redirect as a new request. For a new scheme, host name or port, it reads the robots.txt file first. Then it obeys the rules of that file and waits the interval. It follows 5 redirects for one address at most. The tool does not follow a redirect to an address that does not start with `http://` or `https://`, or to an address that has a user name or a password. It sends no request to that address, and the stop message names the redirect.
 
+The tool checks each address in the form that it sends. In that form, `%2e` is a dot, the path has no `.` or `..` parts, and the address has no `#` part. Thus the robots.txt rules for `/secret` apply to `/a/%2e%2e/secret`, and a rule that ends with `$` applies to an address with a `#` part.
+
 A login address is an address whose path has a part that starts with `login` or `auth`, in capital or small letters. Examples are `/login.php`, `/auth/` and `/oauth/authorize`. A part that starts with `author` or `authors` and continues with no letter, such as `/author/` or `/authors-note`, is not a login part. A redirect is not to a login address when the requested path also has each of its login parts. The tool sends no request to a login address. The tool does not know other login pages, such as `/signin` or `/wp-login.php`.
+
+The tool sends no user name and no password. It does not read a netrc file, also when the `NETRC` variable names one. It uses the proxy settings of the environment, such as `HTTPS_PROXY`.
 
 The tool stops at once, with no second try, when it finds one of these. The cover has exceptions, which come after the table.
 
