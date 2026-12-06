@@ -391,7 +391,7 @@ def test_a_wait_that_the_site_asks_for_is_shown(tmp_path, serve, capsys, monkeyp
     )
     server = serve(
         Reply(status=429, headers={"Retry-After": "1"}),
-        Reply(body=PNG, headers={"Content-Type": "image/png"}),
+        Reply(body=JPEG, headers={"Content-Type": "image/jpeg"}),
     )
     source = FakeSource(a_novel(cover_url=server.url + "/covers/brass.png"))
 
