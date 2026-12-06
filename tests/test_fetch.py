@@ -1,6 +1,8 @@
 import socket
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from urllib.parse import urlsplit
+from urllib.robotparser import RobotFileParser
 
 import pytest
 import requests
@@ -1231,3 +1233,193 @@ def test_the_largest_crawl_delay_of_two_origins_of_one_host_applies():
     fetcher.content("http://novel.test/c")
 
     assert [start for start, _ in session.starts] == [0.0, 3.0, 6.0, 9.0, 12.0]
+
+
+def prepared(url: str) -> str:
+    request = requests.PreparedRequest()
+    request.prepare_url(url, None)
+    return request.url
+
+
+SECRET = robots("User-agent: *\nDisallow: /secret\n")
+
+
+@pytest.mark.parametrize(
+    ("path", "sent"),
+    [
+        ("/a/%2e%2e/secret/page", None),
+        ("/a/.%2E/secret/page", None),
+        ("/%2e%2e/secret/page", None),
+        ("/secret/%2e/page", None),
+        ("/a/%2e/secret/page", "/a/secret/page"),
+    ],
+)
+def test_an_encoded_dot_part_does_not_pass_a_robots_txt_rule(serve, path, sent):
+    server = serve(Reply(body=b"open"), robots=SECRET)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    if sent is None:
+        with pytest.raises(RobotsError) as raised:
+            fetcher.text(server.url + path)
+        assert raised.value.url == server.url + "/secret/page"
+        assert server.paths == ["/robots.txt"]
+    else:
+        assert fetcher.text(server.url + path) == "open"
+        assert server.paths == ["/robots.txt", sent]
+
+
+def test_a_redirect_to_an_encoded_dot_part_does_not_pass_a_robots_txt_rule(serve):
+    server = serve(moved("/a/%2e%2e/secret/page"), Reply(body=b"late"), robots=SECRET)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/start")
+
+    assert raised.value.url == server.url + "/secret/page"
+    assert server.paths == ["/robots.txt", "/start"]
+
+
+@pytest.mark.parametrize(
+    ("path", "sent"),
+    [("/secret#x", None), ("/file.pdf#page=2", None), ("/open#x", "/open")],
+)
+def test_a_fragment_does_not_change_the_robots_txt_decision(serve, path, sent):
+    rules = robots("User-agent: *\nDisallow: /secret$\nDisallow: /*.pdf$\n")
+    server = serve(Reply(body=b"open"), robots=rules)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    if sent is None:
+        with pytest.raises(RobotsError):
+            fetcher.text(server.url + path)
+        assert server.paths == ["/robots.txt"]
+    else:
+        assert fetcher.text(server.url + path) == "open"
+        assert server.paths == ["/robots.txt", sent]
+
+
+PATH_FORMS = [
+    "/a/%2e%2e/secret/page",
+    "/a/.%2E/secret/page",
+    "/a/%2e/secret/page",
+    "/%2e%2e/secret/page",
+    "/secret/%2e/page",
+    "/a/%2e%2e/%2e%2e/%2e%2e/x",
+    "/%2E%2E",
+    "/a/%2e%2e",
+    "/%2e%2e%2e%2e/x",
+    "/a/b/%2e%2e%2f%2e%2e/c",
+    "/a/../b",
+    "/a/./b",
+    "/a//b",
+    "/x y",
+    "/x%20y",
+    "/x\\y",
+    "/%7Euser/%41",
+    "/a/%252e%252e/b",
+    "/.%252e/x",
+    "/%25%32%65",
+    "/a/..%2Fb",
+    "/x?q=%2e%2e/y",
+    "/x?q=a b#f",
+    "/x?",
+    "/x?#",
+    "/x#f",
+    "/x#f#g",
+    "/[x]",
+    "/x;p",
+    "/%23x",
+    "/x?%23",
+    "/caf\xe9",
+]
+
+
+@pytest.mark.parametrize("path", PATH_FORMS)
+def test_the_request_has_the_text_that_the_tool_checked(serve, monkeypatch, path):
+    server = serve(Reply(body=b"open"))
+    checked: list[str] = []
+    given: list[str] = []
+    sent: list[str] = []
+    can_fetch = RobotFileParser.can_fetch
+    get = requests.Session.get
+    send = requests.Session.send
+
+    def check(self, agent, url):
+        checked.append(url)
+        return can_fetch(self, agent, url)
+
+    def take(self, url, **options):
+        given.append(url)
+        return get(self, url, **options)
+
+    def prepare_and_send(self, request, **options):
+        sent.append(request.url)
+        return send(self, request, **options)
+
+    monkeypatch.setattr(RobotFileParser, "can_fetch", check)
+    monkeypatch.setattr(requests.Session, "get", take)
+    monkeypatch.setattr(requests.Session, "send", prepare_and_send)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + path) == "open"
+
+    (address,) = checked
+    target = server.paths[-1]
+    assert server.paths == ["/robots.txt", target]
+    assert given == sent == [server.url + "/robots.txt", address]
+    parts = urlsplit(address)
+    assert target.partition("?")[::2] == (parts.path, parts.query), (target, address)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://A.TEST./x",
+        "HTTP://a.test:80/x",
+        "https://a.test:443/x",
+        "http://caf\xe9.test/x",
+        "http://[::1]:8000/x",
+        "http://%61.test/x",
+        "http://127.0.0.%31/x",
+        "http://a.test%2e/x",
+        "http://Localhost.:8000/x",
+        "http://a.test",
+        "http://a.test?q",
+        "http://a.test#f",
+        *(f"http://a.test{path}" for path in PATH_FORMS),
+    ],
+)
+def test_the_client_makes_the_same_text_again_from_a_normal_form(address):
+    fetcher, session = replaced(answer(404), answer(body=b"page"), delay=0)
+
+    assert fetcher.content(address) == b"page"
+
+    rules, page = session.urls
+    for normal in (rules, page):
+        assert "#" not in normal
+        assert prepared(normal) == normal
+    assert urlsplit(rules)[1:3] == (urlsplit(page).netloc, "/robots.txt")
+
+
+def test_an_address_that_does_not_settle_stops_with_a_fetch_error(
+    serve, novel_test, monkeypatch
+):
+    server = serve(Reply(body=b"late"))
+    prepare_url = requests.PreparedRequest.prepare_url
+
+    def drift(self, url, params):
+        prepare_url(self, url, params)
+        self.url += "a"
+
+    monkeypatch.setattr(requests.PreparedRequest, "prepare_url", drift)
+    fetcher, sleeps = quiet_fetcher(delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(server.url + "/x")
+
+    assert not isinstance(raised.value, BlockedError)
+    assert raised.value.url == server.url + "/x"
+    assert raised.value.reason == "the tool cannot read the address"
+    assert server.paths == []
+    assert novel_test == []
+    assert sleeps == []
+

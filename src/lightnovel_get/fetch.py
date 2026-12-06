@@ -23,6 +23,7 @@ _CHALLENGE_MARKERS = ("<title>just a moment...</title>", "/cdn-cgi/challenge-pla
 _LOGIN_PART = re.compile(r"(?!authors?(?![a-z]))(?:login|auth)", re.IGNORECASE)
 _FRACTION = re.compile(r"\s*(\d*\.\d+|\d+\.)\s*")
 _MAX_REDIRECTS = 5
+_PREPARATIONS = 5
 _TOO_MANY_REDIRECTS = f"the site sent more than {_MAX_REDIRECTS} redirects"
 _UNREADABLE_LOCATION = "the site sent a redirect with a Location that is not an address"
 _UNREADABLE_ADDRESS = "the tool cannot read the address"
@@ -318,9 +319,15 @@ def _address(url: str) -> _Address:
 
 
 def _form_that_requests_sends(url: str) -> str:
-    prepared = requests.PreparedRequest()
-    prepared.prepare_url(url, None)
-    return prepared.url or ""
+    text = url
+    for _ in range(_PREPARATIONS):
+        prepared = requests.PreparedRequest()
+        prepared.prepare_url(text, None)
+        sent = (prepared.url or "").partition("#")[0]
+        if sent == text:
+            return text
+        text = sent
+    raise ValueError(url)
 
 
 def _refuse_a_host_that_urllib3_refuses(host: str) -> None:
