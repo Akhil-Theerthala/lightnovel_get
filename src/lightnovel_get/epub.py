@@ -123,11 +123,13 @@ def write_epub(book: Book, path: Path) -> None:
         os.replace(partial, path)
     finally:
         partial.unlink(missing_ok=True)
+    _try_to_sync_folder(path.parent)
 
-    # The book is written. The folder sync only keeps its new name after a power
-    # loss, and some systems refuse it, such as Windows and a folder with no read access.
+
+def _try_to_sync_folder(path: Path) -> None:
+    # Windows and a folder with no read access refuse to open a folder for fsync.
     try:
-        folder = os.open(path.parent, os.O_RDONLY)
+        folder = os.open(path, os.O_RDONLY)
     except OSError:
         return
     try:
