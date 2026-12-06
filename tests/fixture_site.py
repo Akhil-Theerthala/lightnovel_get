@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
-from novelfull_pages import chapter_page, chapter_path, site
+from novelfull_pages import chapter_page, chapter_path, chapter_title, site
 from support import JPEG, FixtureServer, Reply
 
 COVER_PATH = "/uploads/thumbs/lantern-archivist.jpg"
@@ -46,12 +46,14 @@ class Faults:
     retry_after: dict[int, int]
     empty: frozenset[int]
     no_cover: bool
+    bad_title: int | None
 
 
 class FixtureSite:
     def __init__(self, chapters: int, faults: Faults) -> None:
         self._pages = {
-            _path(url): html.encode() for url, html in site(chapters).items()
+            _path(url): _with_bad_title(html, faults.bad_title).encode()
+            for url, html in site(chapters).items()
         }
         self._numbers = {
             chapter_path(number): number for number in range(1, chapters + 1)
@@ -88,6 +90,13 @@ class FixtureSite:
         if number in self._faults.empty:
             return Reply(body=EMPTY_CHAPTER, headers=HTML)
         return None
+
+
+def _with_bad_title(html: str, position: int | None) -> str:
+    if position is None:
+        return html
+    title = chapter_title(position)
+    return html.replace(title, title.replace(" ", "\x01 ", 1))
 
 
 def _path(url: str) -> str:
@@ -161,6 +170,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-cover", action="store_true", help="answer 404 for the cover image"
     )
+    parser.add_argument(
+        "--bad-title",
+        type=int,
+        metavar="POSITION",
+        help="put the control character U+0001 into the title of the chapter",
+    )
     return parser
 
 
@@ -172,6 +187,7 @@ def build(argv: Sequence[str]) -> FixtureServer:
         retry_after=dict(args.retry_after),
         empty=frozenset(args.empty),
         no_cover=args.no_cover,
+        bad_title=args.bad_title,
     )
     novel_site = FixtureSite(args.chapters, faults)
     return FixtureServer(

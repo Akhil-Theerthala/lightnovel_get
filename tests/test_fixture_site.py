@@ -13,7 +13,7 @@ import fixture_site
 import pytest
 import requests
 from bs4 import BeautifulSoup
-from novelfull_pages import SLUG, chapter_path
+from novelfull_pages import SLUG, chapter_path, chapter_title
 from support import JPEG, FixtureServer
 
 SITE_SCRIPT = Path(__file__).with_name("fixture_site.py")
@@ -123,6 +123,23 @@ def test_no_cover_flag_answers_404_for_the_cover(start_site):
 
     assert requests.get(with_cover.url + fixture_site.COVER_PATH).content == JPEG
     assert statuses(without_cover, fixture_site.COVER_PATH, 1) == [404]
+
+
+def test_bad_title_flag_puts_a_control_character_in_the_title(start_site):
+    server = start_site("--chapters", "60", "--bad-title", "52")
+
+    def titles(path: str) -> dict[str, str]:
+        page = BeautifulSoup(requests.get(server.url + path).text, "lxml")
+        return {
+            str(link["href"]): str(link["title"])
+            for link in page.select("ul.list-chapter a")
+        }
+
+    first, second = titles(f"/{SLUG}.html"), titles(f"/{SLUG}.html?page=2")
+    assert first[chapter_path(1)] == chapter_title(1)
+    assert second[chapter_path(51)] == chapter_title(51)
+    assert second[chapter_path(52)] != chapter_title(52)
+    assert second[chapter_path(52)].replace("\x01", "") == chapter_title(52)
 
 
 def test_each_request_is_one_line_in_the_log(tmp_path):
