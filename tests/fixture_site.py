@@ -1,0 +1,197 @@
+"""A local Novelfull site with invented pages, a request log and planned faults.
+
+Run: uv run python tests/fixture_site.py --port 0 --chapters 120 --log requests.jsonl
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import sys
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from bs4 import BeautifulSoup
+from novelfull_pages import chapter_page, chapter_path, site
+from support import JPEG, FixtureServer, Reply
+
+COVER_PATH = "/uploads/thumbs/lantern-archivist.jpg"
+HTML = {"Content-Type": "text/html; charset=utf-8"}
+CHALLENGE = Reply(
+    status=403,
+    body=b"<!DOCTYPE html><title>Just a moment...</title>",
+    headers={**HTML, "cf-mitigated": "challenge"},
+)
+
+
+def _empty_chapter() -> bytes:
+    soup = BeautifulSoup(chapter_page([]), "lxml")
+    soup.select_one("#chapter-content").clear()
+    return str(soup).encode()
+
+
+EMPTY_CHAPTER = _empty_chapter()
+
+
+@dataclass(frozen=True)
+class Failure:
+    status: int
+    times: int | None
+
+
+@dataclass(frozen=True)
+class Faults:
+    """Planned faults, keyed by chapter number."""
+
+    fail: dict[int, Failure]
+    challenge: int | None
+    retry_after: dict[int, int]
+    empty: frozenset[int]
+    no_cover: bool
+
+
+class FixtureSite:
+    def __init__(self, chapters: int, faults: Faults) -> None:
+        self._pages = {
+            _path(url): html.encode() for url, html in site(chapters).items()
+        }
+        self._numbers = {
+            chapter_path(number): number for number in range(1, chapters + 1)
+        }
+        self._faults = faults
+        self._requests: Counter[int] = Counter()
+        self._challenged = False
+
+    def respond(self, path: str) -> Reply:
+        number = self._numbers.get(path)
+        if number is not None:
+            self._requests[number] += 1
+            self._challenged = self._challenged or number == self._faults.challenge
+        if self._challenged:
+            return CHALLENGE
+        if number is not None:
+            fault = self._chapter_fault(number)
+            if fault is not None:
+                return fault
+        if path == COVER_PATH and not self._faults.no_cover:
+            return Reply(body=JPEG, headers={"Content-Type": "image/jpeg"})
+        if path in self._pages:
+            return Reply(body=self._pages[path], headers=HTML)
+        return Reply(status=404)
+
+    def _chapter_fault(self, number: int) -> Reply | None:
+        count = self._requests[number]
+        failure = self._faults.fail.get(number)
+        if failure is not None and (failure.times is None or count <= failure.times):
+            return Reply(status=failure.status)
+        if number in self._faults.retry_after and count == 1:
+            return Reply(
+                status=429,
+                headers={"Retry-After": str(self._faults.retry_after[number])},
+            )
+        if number in self._faults.empty:
+            return Reply(body=EMPTY_CHAPTER, headers=HTML)
+        return None
+
+
+def _path(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.path}?{parts.query}" if parts.query else parts.path
+
+
+def _failure(text: str) -> tuple[int, Failure]:
+    numbers = _integers(text, "POSITION:STATUS[:TIMES]", (2, 3))
+    times = numbers[2] if len(numbers) == 3 else None
+    return numbers[0], Failure(numbers[1], times)
+
+
+def _retry_after(text: str) -> tuple[int, int]:
+    position, seconds = _integers(text, "POSITION:SECONDS", (2,))
+    return position, seconds
+
+
+def _integers(text: str, form: str, sizes: tuple[int, ...]) -> list[int]:
+    try:
+        numbers = [int(part) for part in text.split(":")]
+    except ValueError:
+        numbers = []
+    if len(numbers) not in sizes:
+        raise argparse.ArgumentTypeError(f"'{text}' is not {form}")
+    return numbers
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--chapters", type=int, default=120)
+    parser.add_argument("--log", type=Path, help="write one JSON line for each request")
+    parser.add_argument(
+        "--latency",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help="wait before each answer",
+    )
+    parser.add_argument(
+        "--fail",
+        type=_failure,
+        action="append",
+        default=[],
+        metavar="POSITION:STATUS[:TIMES]",
+        help="answer the chapter with STATUS, TIMES times or each time",
+    )
+    parser.add_argument(
+        "--challenge",
+        type=int,
+        metavar="POSITION",
+        help="answer the chapter and each later request with a bot check",
+    )
+    parser.add_argument(
+        "--retry-after",
+        type=_retry_after,
+        action="append",
+        default=[],
+        metavar="POSITION:SECONDS",
+        help="answer the first request for the chapter with 429 and Retry-After",
+    )
+    parser.add_argument(
+        "--empty",
+        type=int,
+        action="append",
+        default=[],
+        metavar="POSITION",
+        help="serve the chapter with an empty content element",
+    )
+    parser.add_argument(
+        "--no-cover", action="store_true", help="answer 404 for the cover image"
+    )
+    return parser
+
+
+def build(argv: Sequence[str]) -> FixtureServer:
+    args = _parser().parse_args(argv)
+    faults = Faults(
+        fail=dict(args.fail),
+        challenge=args.challenge,
+        retry_after=dict(args.retry_after),
+        empty=frozenset(args.empty),
+        no_cover=args.no_cover,
+    )
+    fixture_site = FixtureSite(args.chapters, faults)
+    return FixtureServer(
+        fixture_site.respond, port=args.port, latency=args.latency, log=args.log
+    )
+
+
+def main(argv: Sequence[str]) -> None:
+    server = build(argv)
+    print(f"listening on {server.url}", flush=True)
+    with contextlib.suppress(KeyboardInterrupt):
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

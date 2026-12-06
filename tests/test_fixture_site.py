@@ -1,0 +1,120 @@
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import fixture_site
+import pytest
+import requests
+from bs4 import BeautifulSoup
+from novelfull_pages import SLUG, chapter_path
+from support import JPEG, FixtureServer
+
+SITE_SCRIPT = Path(__file__).with_name("fixture_site.py")
+
+
+@pytest.fixture
+def start_site() -> Iterator[Callable[..., FixtureServer]]:
+    servers: list[FixtureServer] = []
+
+    def start(*flags: str) -> FixtureServer:
+        server = fixture_site.build(["--chapters", "3", *flags]).start()
+        servers.append(server)
+        return server
+
+    yield start
+    for server in servers:
+        server.close()
+
+
+def statuses(server: FixtureServer, path: str, count: int) -> list[int]:
+    return [requests.get(server.url + path).status_code for _ in range(count)]
+
+
+def test_fail_flag_answers_with_the_status_for_the_given_times(start_site):
+    server = start_site("--fail", "2:503:2", "--fail", "3:500")
+
+    assert statuses(server, chapter_path(2), 3) == [503, 503, 200]
+    assert statuses(server, chapter_path(3), 5) == [500] * 5
+    assert statuses(server, chapter_path(1), 1) == [200]
+
+
+def test_challenge_flag_sends_the_header(start_site):
+    server = start_site("--challenge", "2")
+
+    before = requests.get(server.url + chapter_path(1))
+    at = requests.get(server.url + chapter_path(2))
+    after = requests.get(server.url + chapter_path(1))
+
+    assert before.status_code == 200
+    assert "cf-mitigated" not in before.headers
+    for reply in (at, after):
+        assert reply.status_code == 403
+        assert reply.headers["cf-mitigated"] == "challenge"
+
+
+def test_retry_after_flag_sends_the_header_one_time(start_site):
+    server = start_site("--retry-after", "2:3")
+
+    first = requests.get(server.url + chapter_path(2))
+    second = requests.get(server.url + chapter_path(2))
+
+    assert first.status_code == 429
+    assert first.headers["Retry-After"] == "3"
+    assert second.status_code == 200
+    assert "Retry-After" not in second.headers
+
+
+def test_empty_flag_serves_no_text(start_site):
+    server = start_site("--empty", "2", "--empty", "3")
+
+    def content_text(number: int) -> str:
+        page = requests.get(server.url + chapter_path(number))
+        content = BeautifulSoup(page.text, "lxml").select_one("#chapter-content")
+        assert page.status_code == 200 and content is not None
+        return content.get_text(strip=True)
+
+    assert content_text(1)
+    assert content_text(2) == ""
+    assert content_text(3) == ""
+
+
+def test_no_cover_flag_answers_404_for_the_cover(start_site):
+    with_cover = start_site()
+    without_cover = start_site("--no-cover")
+
+    assert requests.get(with_cover.url + fixture_site.COVER_PATH).content == JPEG
+    assert statuses(without_cover, fixture_site.COVER_PATH, 1) == [404]
+
+
+def test_each_request_is_one_line_in_the_log(tmp_path):
+    log = tmp_path / "requests.jsonl"
+    site = subprocess.Popen(
+        [sys.executable, str(SITE_SCRIPT), "--port", "0", "--chapters", "3"]
+        + ["--log", str(log)],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert site.stdout is not None
+        line = site.stdout.readline()
+        assert re.fullmatch(r"listening on http://127\.0\.0\.1:\d+\n", line)
+        url = line.split()[-1]
+        paths = [f"/{SLUG}.html", chapter_path(1), "/robots.txt", "/missing"]
+        for path in paths:
+            requests.get(url + path)
+    finally:
+        site.terminate()
+        site.wait()
+
+    lines = [json.loads(text) for text in log.read_text().splitlines()]
+    assert [list(line) for line in lines] == [["n", "path", "status", "t"]] * 4
+    assert [line["n"] for line in lines] == [1, 2, 3, 4]
+    assert [line["path"] for line in lines] == paths
+    assert [line["status"] for line in lines] == [200, 200, 404, 404]
+    times = [line["t"] for line in lines]
+    assert times == sorted(times) and all(isinstance(t, float) for t in times)
