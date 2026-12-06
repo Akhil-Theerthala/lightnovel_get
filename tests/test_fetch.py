@@ -401,6 +401,18 @@ def test_robots_disallow_stops_with_no_page_request(serve):
     assert server.paths == ["/robots.txt", "/the-lantern-archivist.html"]
 
 
+def test_robots_disallow_applies_after_a_permitted_first_request(serve):
+    rules = robots("User-agent: *\nDisallow: /the-lantern-archivist/\n")
+    server = serve(Reply(body=b"open"), Reply(body=b"late"), robots=rules)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/the-lantern-archivist.html") == "open"
+    with pytest.raises(RobotsError):
+        fetcher.text(server.url + "/the-lantern-archivist/chapter-1.html")
+
+    assert server.paths == ["/robots.txt", "/the-lantern-archivist.html"]
+
+
 def test_robots_rules_for_the_tool_name_apply(serve):
     rules = robots(
         "User-agent: lightnovel-get\nDisallow: /\n\nUser-agent: *\nAllow: /\n"
@@ -422,6 +434,16 @@ def test_robots_404_permits_each_path(serve):
     assert fetcher.text(server.url + "/b") == "b"
 
     assert server.paths == ["/robots.txt", "/private/a", "/b"]
+
+
+@pytest.mark.parametrize("status", [401, 403, 410, 429])
+def test_robots_plain_4xx_permits_each_path(serve, status):
+    server = serve(Reply(body=b"a"), robots=Reply(status=status, body=b"<p>No</p>"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/private/a") == "a"
+
+    assert server.paths == ["/robots.txt", "/private/a"]
 
 
 def test_robots_503_stops(serve):
