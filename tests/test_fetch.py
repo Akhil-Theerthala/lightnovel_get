@@ -607,6 +607,15 @@ def test_a_redirect_is_a_new_request_through_the_interval(serve):
     assert sleeps == [1.0, 1.0, 1.0]
 
 
+def test_a_redirect_to_a_utf8_path_is_followed(serve):
+    server = serve(moved("/café".encode().decode("latin-1")), Reply(body=b"ok"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/a") == "ok"
+
+    assert server.paths == ["/robots.txt", "/a", "/caf%C3%A9"]
+
+
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 def test_each_redirect_status_is_followed(serve, status):
     server = serve(moved("/b", status), Reply(body=b"b"))
@@ -703,6 +712,24 @@ def test_a_robots_txt_redirect_is_followed_through_the_interval(serve, novel_tes
 
     assert server.paths == ["/robots.txt", "/real-robots.txt", "/open"]
     assert sleeps == [0.5, 0.5]
+
+
+def test_a_robots_txt_redirect_to_a_second_host_gives_the_rules_of_the_first(serve):
+    rules = robots("User-agent: *\nDisallow: /secret/\nCrawl-delay: 2\n")
+    second = serve(rules)
+    first = serve(
+        Reply(body=b"a"), Reply(body=b"b"), robots=moved(second.url + "/rules.txt")
+    )
+    fetcher, sleeps = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError):
+        fetcher.text(first.url + "/secret/x")
+    fetcher.text(first.url + "/a")
+    fetcher.text(first.url + "/b")
+
+    assert first.paths == ["/robots.txt", "/a", "/b"]
+    assert second.paths == ["/rules.txt"]
+    assert sleeps == [2.0, 2.0]
 
 
 def test_five_robots_txt_redirects_give_the_last_file(serve):

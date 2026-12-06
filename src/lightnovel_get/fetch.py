@@ -268,7 +268,11 @@ def _origin(url: str) -> str:
 
 
 def _redirect(response: requests.Response, url: str) -> str | None:
-    return urljoin(url, response.headers["Location"]) if response.is_redirect else None
+    if not response.is_redirect:
+        return None
+    # http.client reads header bytes as Latin-1, and sites send a UTF-8 Location.
+    location = response.headers["Location"].encode("latin-1").decode("utf-8")
+    return urljoin(url, location)
 
 
 def _classify(response: requests.Response, url: str) -> FetchError | Retry | None:
