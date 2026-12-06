@@ -1423,3 +1423,34 @@ def test_an_address_that_does_not_settle_stops_with_a_fetch_error(
     assert novel_test == []
     assert sleeps == []
 
+
+def test_a_host_name_with_a_dot_at_its_end_is_the_same_host():
+    fetcher, session = replaced(
+        answer(404), answer(body=b"a"), answer(body=b"b"), delay=1.0
+    )
+
+    assert fetcher.content("http://novel.test/a") == b"a"
+    assert fetcher.content("http://novel.test./b") == b"b"
+
+    assert session.starts == [
+        (0.0, "http://novel.test/robots.txt"),
+        (1.0, "http://novel.test/a"),
+        (2.0, "http://novel.test./b"),
+    ]
+    assert same_origin("http://h./x", "http://h/y")
+    assert same_origin("http://H.:80/x", "http://h/y")
+
+
+def test_localhost_with_a_dot_at_its_end_is_this_machine():
+    fetcher, session = replaced(
+        answer(404), answer(body=b"a"), answer(body=b"b"), delay=0
+    )
+
+    assert fetcher.content("http://localhost.:8000/a") == b"a"
+    assert fetcher.content("http://localhost.:8000/b") == b"b"
+
+    assert session.starts == [
+        (0.0, "http://localhost.:8000/robots.txt"),
+        (0.0, "http://localhost.:8000/a"),
+        (0.0, "http://localhost.:8000/b"),
+    ]

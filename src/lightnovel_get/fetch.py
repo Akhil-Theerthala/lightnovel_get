@@ -315,7 +315,8 @@ def _address(url: str) -> _Address:
     if not parts.hostname:
         raise FetchError(url, _UNREADABLE_ADDRESS)
     port = _DEFAULT_PORTS[parts.scheme] if port is None else port
-    return _Address(normal, parts.scheme, parts.netloc, parts.hostname.lower(), port)
+    host = parts.hostname.lower().rstrip(".")
+    return _Address(normal, parts.scheme, parts.netloc, host, port)
 
 
 def _form_that_requests_sends(url: str) -> str:
