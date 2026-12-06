@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import select
+import socket
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -74,6 +75,20 @@ def test_latency_flag_delays_each_answer(start_site, tmp_path):
 
     first, second = (json.loads(text)["t"] for text in log.read_text().splitlines())
     assert second - first >= 0.2
+
+
+def test_busy_port_leaves_the_log_alone(tmp_path):
+    log = tmp_path / "requests.jsonl"
+    log.write_text("kept\n")
+
+    with socket.socket() as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        with pytest.raises(OSError):
+            fixture_site.build(["--port", str(port), "--log", str(log)])
+
+    assert log.read_text() == "kept\n"
 
 
 def test_retry_after_flag_sends_the_header_one_time(start_site):

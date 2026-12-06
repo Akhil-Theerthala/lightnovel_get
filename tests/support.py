@@ -47,7 +47,6 @@ class FixtureServer:
     ) -> None:
         self.paths: list[str] = []
         self.user_agents: list[str] = []
-        self._log = log.open("w", encoding="utf-8") if log is not None else None
         self._lock = threading.Lock()
         self._started = time.monotonic()
         server = self
@@ -72,6 +71,7 @@ class FixtureServer:
 
         self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._log = log.open("w", encoding="utf-8") if log is not None else None
 
     def _record(self, path: str, user_agent: str, reply: Reply, arrived: float) -> None:
         self.paths.append(path)
