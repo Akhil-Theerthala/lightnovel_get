@@ -41,10 +41,12 @@ def write_epub(
         book.add_metadata("DC", "subject", genre)
     book.add_metadata("DC", "source", novel.url)
     if cover is not None:
-        book.set_cover(cover.file_name, cover.data)
+        book.set_cover(cover.file_name, cover.data, create_page=False)
+        cover_page = epub.EpubCoverHtml(image_name=cover.file_name)
         # ebooklib marks the cover page as non-linear, and epubcheck rejects a
         # non-linear page that no link reaches.
-        book.get_item_with_id("cover").is_linear = True
+        cover_page.is_linear = True
+        book.add_item(cover_page)
 
     style = epub.EpubItem(
         uid="style", file_name="style.css", media_type="text/css", content=_CSS

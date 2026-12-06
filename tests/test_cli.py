@@ -18,17 +18,17 @@ NOVEL_URL = "https://fake.test/dust-and-brass"
 
 
 def a_novel(**changes) -> Novel:
-    fields = dict(
-        title="Dust and Brass",
-        url=NOVEL_URL,
-        authors=("Mira Okonkwo-Vale",),
-        genres=("Fantasy", "Mystery"),
-        status="Ongoing",
-        description="A clockmaker repairs a town that forgot the hour.",
-        cover_url=None,
-        chapter_count=12,
-        source="fake",
-    )
+    fields = {
+        "title": "Dust and Brass",
+        "url": NOVEL_URL,
+        "authors": ("Mira Okonkwo-Vale",),
+        "genres": ("Fantasy", "Mystery"),
+        "status": "Ongoing",
+        "description": "A clockmaker repairs a town that forgot the hour.",
+        "cover_url": None,
+        "chapter_count": 12,
+        "source": "fake",
+    }
     return Novel(**{**fields, **changes})
 
 
