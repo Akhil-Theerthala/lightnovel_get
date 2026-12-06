@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Sequence
-from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 
 from ebooklib import epub
 
-from lightnovel_get.model import Chapter, Novel
+from lightnovel_get.model import Chapter, Cover, Novel
 
 _CSS = """\
 body { margin: 5%; line-height: 1.5; }
@@ -18,12 +18,19 @@ p { margin: 0 0 0.8em; text-align: left; }
 .title-page .authors { text-align: center; }
 .title-page .facts { font-size: 0.9em; }
 """
+_COVER_SIGNATURES = {
+    "image/jpeg": re.compile(rb"\xff\xd8\xff"),
+    "image/png": re.compile(rb"\x89PNG\r\n\x1a\n"),
+    "image/gif": re.compile(rb"GIF8[79]a"),
+    "image/webp": re.compile(rb"RIFF.{4}WEBP", re.DOTALL),
+}
 
 
-@dataclass(frozen=True)
-class Cover:
-    data: bytes
-    file_name: str
+def cover_from_bytes(data: bytes) -> Cover | None:
+    for media_type, signature in _COVER_SIGNATURES.items():
+        if signature.match(data):
+            return Cover(data, media_type)
+    return None
 
 
 def write_epub(

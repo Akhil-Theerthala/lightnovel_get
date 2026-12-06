@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 from novelfull_pages import chapter_page, chapter_path, chapter_title, site
-from support import JPEG, FixtureServer, Reply
+from support import PNG, FixtureServer, Reply
 
 COVER_PATH = "/uploads/thumbs/lantern-archivist.jpg"
 HTML = {"Content-Type": "text/html; charset=utf-8"}
@@ -72,7 +72,7 @@ class FixtureSite:
         if number is not None and (fault := self._chapter_fault(number)):
             return fault
         if path == COVER_PATH and not self._faults.no_cover:
-            return Reply(body=JPEG, headers={"Content-Type": "image/jpeg"})
+            return Reply(body=PNG, headers={"Content-Type": "image/png"})
         if path in self._pages:
             return Reply(body=self._pages[path], headers=HTML)
         return Reply(status=404)

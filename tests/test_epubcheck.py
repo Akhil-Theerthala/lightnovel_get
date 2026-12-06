@@ -7,7 +7,7 @@ import subprocess
 import pytest
 from support import JPEG
 
-from lightnovel_get.epub import Cover, write_epub
+from lightnovel_get.epub import cover_from_bytes, write_epub
 from lightnovel_get.model import Chapter, ChapterRef, Novel
 
 pytestmark = [
@@ -39,7 +39,7 @@ def test_a_small_book_has_no_epubcheck_error(tmp_path):
     ]
     book = tmp_path / "book.epub"
     report = tmp_path / "epubcheck.json"
-    write_epub(novel, chapters, Cover(JPEG, "cover.jpg"), book)
+    write_epub(novel, chapters, cover_from_bytes(JPEG), book)
 
     subprocess.run(["epubcheck", str(book), "--json", str(report)], check=False)
 

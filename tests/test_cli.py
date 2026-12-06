@@ -7,7 +7,7 @@ from pathlib import Path
 import ebooklib
 import pytest
 from ebooklib import epub
-from support import PNG, Reply
+from support import JPEG, Reply
 
 from lightnovel_get.cli import main
 from lightnovel_get.fetch import BotCheckError, FetchError, NotFoundError
@@ -382,7 +382,7 @@ def test_ctrl_c_before_a_chapter_is_done_saves_nothing_and_returns_130(tmp_path)
 
 
 def test_cover_is_downloaded_into_the_book(tmp_path, serve, capsys):
-    server = serve(Reply(body=PNG, headers={"Content-Type": "image/png"}))
+    server = serve(Reply(body=JPEG, headers={"Content-Type": "image/png"}))
     source = FakeSource(a_novel(cover_url=server.url + "/covers/brass.png"))
 
     code = run(
@@ -394,8 +394,8 @@ def test_cover_is_downloaded_into_the_book(tmp_path, serve, capsys):
     (cover,) = epub.read_epub(str(tmp_path / "brass.epub")).get_items_of_type(
         ebooklib.ITEM_COVER
     )
-    assert cover.get_name() == "cover.png"
-    assert cover.get_content() == PNG
+    assert (cover.get_name(), cover.media_type) == ("cover.jpg", "image/jpeg")
+    assert cover.get_content() == JPEG
 
 
 def test_failed_cover_download_gives_a_warning_and_a_book_without_cover(
@@ -423,6 +423,23 @@ def test_failed_cover_download_gives_a_warning_and_a_book_without_cover(
         "chapter-00001.xhtml",
         "chapter-00002.xhtml",
     ]
+
+
+def test_a_cover_that_is_not_an_image_gives_a_warning_and_a_book_without_cover(
+    tmp_path, serve, capsys
+):
+    page = b"<!DOCTYPE html><title>Not found</title>"
+    server = serve(Reply(body=page, headers={"Content-Type": "image/png"}))
+    source = FakeSource(a_novel(cover_url=server.url + "/covers/brass.png"))
+
+    code = run(
+        source, NOVEL_URL, "-c", "1", "-o", str(tmp_path / "brass.epub"), "--delay", "0"
+    )
+
+    assert code == 0
+    assert "Warning: the book will have no cover" in capsys.readouterr().err
+    book = epub.read_epub(str(tmp_path / "brass.epub"))
+    assert list(book.get_items_of_type(ebooklib.ITEM_COVER)) == []
 
 
 def test_terminal_prompts_for_the_novel_and_the_chapters(

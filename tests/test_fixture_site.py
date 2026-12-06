@@ -14,7 +14,7 @@ import pytest
 import requests
 from bs4 import BeautifulSoup
 from novelfull_pages import SLUG, chapter_path, chapter_title
-from support import JPEG, FixtureServer
+from support import PNG, FixtureServer
 
 SITE_SCRIPT = Path(__file__).with_name("fixture_site.py")
 
@@ -121,7 +121,7 @@ def test_no_cover_flag_answers_404_for_the_cover(start_site):
     with_cover = start_site()
     without_cover = start_site("--no-cover")
 
-    assert requests.get(with_cover.url + fixture_site.COVER_PATH).content == JPEG
+    assert requests.get(with_cover.url + fixture_site.COVER_PATH).content == PNG
     assert statuses(without_cover, fixture_site.COVER_PATH, 1) == [404]
 
 

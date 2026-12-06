@@ -8,6 +8,12 @@ SELECTION_FORMS = "all, or a list such as 1-50, 60, 100-, -20"
 
 _SINGLE = re.compile(r"[0-9]+")
 _RANGE = re.compile(r"([0-9]*)\s*-\s*([0-9]*)")
+_COVER_EXTENSIONS = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/gif": "gif",
+    "image/webp": "webp",
+}
 
 
 @dataclass(frozen=True)
@@ -34,6 +40,16 @@ class ChapterRef:
 class Chapter:
     ref: ChapterRef
     html: str
+
+
+@dataclass(frozen=True)
+class Cover:
+    data: bytes
+    media_type: str
+
+    @property
+    def file_name(self) -> str:
+        return f"cover.{_COVER_EXTENSIONS[self.media_type]}"
 
 
 class SelectionError(ValueError):

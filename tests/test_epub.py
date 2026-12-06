@@ -1,12 +1,17 @@
+import zipfile
 from pathlib import Path
+from xml.etree import ElementTree
 
 import ebooklib
 import pytest
 from ebooklib import epub
-from support import PNG
+from support import JPEG, PNG
 
-from lightnovel_get.epub import Cover, write_epub
-from lightnovel_get.model import Chapter, ChapterRef, Novel
+from lightnovel_get.epub import cover_from_bytes, write_epub
+from lightnovel_get.model import Chapter, ChapterRef, Cover, Novel
+
+GIF = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"
+WEBP = b"RIFF\x0c\x00\x00\x00WEBPVP8 "
 
 NOVEL = Novel(
     title="Salt & Lanterns <Draft>",
@@ -42,11 +47,21 @@ def body_text(book: epub.EpubBook, name: str) -> str:
     return book.get_item_with_href(name).get_body_content().decode()
 
 
+def cover_image(path: Path) -> tuple[str, str, bytes]:
+    with zipfile.ZipFile(path) as archive:
+        package = ElementTree.fromstring(archive.read("EPUB/content.opf"))
+        (item,) = package.iterfind(
+            ".//{http://www.idpf.org/2007/opf}item[@properties='cover-image']"
+        )
+        href, media_type = item.attrib["href"], item.attrib["media-type"]
+        return href, media_type, archive.read(f"EPUB/{href}")
+
+
 def test_metadata_cover_and_spine_are_read_back(tmp_path: Path):
     path = tmp_path / "book.epub"
 
     write_epub(
-        NOVEL, [chapter(3), chapter(4), chapter(10)], Cover(PNG, "cover.png"), path
+        NOVEL, [chapter(3), chapter(4), chapter(10)], Cover(PNG, "image/png"), path
     )
 
     book = epub.read_epub(str(path))
@@ -140,7 +155,7 @@ def test_write_replaces_an_existing_file_and_leaves_no_other_file(tmp_path: Path
 def test_failed_write_keeps_the_existing_file(tmp_path: Path):
     path = tmp_path / "book.epub"
     path.write_bytes(b"old")
-    unwritable_cover = Cover(data=object(), file_name="cover.png")
+    unwritable_cover = Cover(data=object(), media_type="image/png")
 
     with pytest.raises(TypeError):
         write_epub(NOVEL, [chapter(1)], unwritable_cover, path)
@@ -152,7 +167,39 @@ def test_failed_write_keeps_the_existing_file(tmp_path: Path):
 def test_cover_page_is_in_the_reading_order(tmp_path: Path):
     path = tmp_path / "book.epub"
 
-    write_epub(NOVEL, [chapter(1)], Cover(PNG, "cover.png"), path)
+    write_epub(NOVEL, [chapter(1)], Cover(PNG, "image/png"), path)
 
     book = epub.read_epub(str(path))
     assert [linear for _, linear in book.spine] == ["yes", "yes", "yes", "yes"]
+
+
+@pytest.mark.parametrize(
+    ("data", "media_type", "file_name"),
+    [
+        (JPEG, "image/jpeg", "cover.jpg"),
+        (PNG, "image/png", "cover.png"),
+        (GIF, "image/gif", "cover.gif"),
+        (WEBP, "image/webp", "cover.webp"),
+    ],
+)
+def test_cover_media_type_comes_from_the_bytes(
+    tmp_path: Path, data: bytes, media_type: str, file_name: str
+):
+    path = tmp_path / "book.epub"
+
+    write_epub(NOVEL, [chapter(1)], cover_from_bytes(data), path)
+
+    assert cover_image(path) == (file_name, media_type, data)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"<!DOCTYPE html><title>Not found</title>",
+        b"RIFF\x0c\x00\x00\x00WAVEfmt ",
+        PNG[1:],
+    ],
+)
+def test_a_cover_that_is_not_an_image_is_refused(data: bytes):
+    assert cover_from_bytes(data) is None

@@ -5,7 +5,7 @@ import re
 import shlex
 import sys
 from collections.abc import Callable, Sequence
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from rich.console import Console
@@ -24,12 +24,13 @@ from rich.table import Table
 from rich.text import Text
 
 from lightnovel_get import __version__
-from lightnovel_get.epub import Cover, write_epub
+from lightnovel_get.epub import cover_from_bytes, write_epub
 from lightnovel_get.fetch import BotCheckError, Fetcher, FetchError, NotFoundError
 from lightnovel_get.model import (
     SELECTION_FORMS,
     Chapter,
     ChapterSelection,
+    Cover,
     Novel,
     SelectionError,
     format_ranges,
@@ -46,7 +47,6 @@ from lightnovel_get.sources import (
 PROG = "lightnovel-get"
 DEFAULT_DELAY = 0.5
 
-_COVER_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp"})
 _ILLEGAL_IN_FILE_NAMES = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -290,16 +290,15 @@ def _file_stem(title: str) -> str:
 
 def _download_cover(fetcher: Fetcher, url: str, err: Console) -> Cover | None:
     try:
-        data = fetcher.content(url)
+        cover = cover_from_bytes(fetcher.content(url))
     except FetchError as error:
-        _say(
-            err,
-            f"Warning: the book will have no cover. {_explain(error)}",
-            style="yellow",
-        )
-        return None
-    suffix = PurePosixPath(urlsplit(url).path).suffix.lower()
-    return Cover(data, f"cover{suffix if suffix in _COVER_SUFFIXES else '.jpg'}")
+        reason = _explain(error)
+    else:
+        if cover is not None:
+            return cover
+        reason = f"The file {url} is not a JPEG, PNG, GIF or WebP image."
+    _say(err, f"Warning: the book will have no cover. {reason}", style="yellow")
+    return None
 
 
 def _download(
