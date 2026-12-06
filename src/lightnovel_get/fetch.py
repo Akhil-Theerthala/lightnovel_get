@@ -19,7 +19,7 @@ MIN_DELAY = 0.5
 
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _CHALLENGE_MARKERS = ("<title>just a moment...</title>", "/cdn-cgi/challenge-platform/")
-_LOGIN_PATH = re.compile(r"/(?:login|auth)(?![a-z])", re.IGNORECASE)
+_LOGIN_PART = re.compile(r"(?!authors?(?![a-z]))(?:login|auth)", re.IGNORECASE)
 _FRACTION = re.compile(r"\s*(\d*\.\d+|\d+\.)\s*")
 _MAX_REDIRECTS = 5
 _TOO_MANY_REDIRECTS = f"the site sent more than {_MAX_REDIRECTS} redirects"
@@ -77,9 +77,7 @@ def classify(
         status in (403, 503) and _is_challenge(head)
     ):
         return BotCheckError(requested, f"HTTP {status}, a bot check")
-    if _LOGIN_PATH.search(urlsplit(final).path) and not _LOGIN_PATH.search(
-        urlsplit(requested).path
-    ):
+    if _login_parts(final) - _login_parts(requested):
         return LoginWallError(requested, f"the site sent the request to {final}")
     if status in (429, 503):
         return Retry(_retry_wait(headers))
@@ -100,6 +98,11 @@ def parse_retry_after(value: str | None, now: datetime) -> float | None:
     if then is None:
         return None
     return max(0.0, (then - _utc(now)).total_seconds())
+
+
+def _login_parts(url: str) -> set[str]:
+    parts = urlsplit(url).path.split("/")
+    return {part.lower() for part in parts if _LOGIN_PART.match(part)}
 
 
 def _is_challenge(head: str) -> bool:

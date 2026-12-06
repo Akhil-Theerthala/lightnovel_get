@@ -209,6 +209,74 @@ def test_classify_login_redirect():
     assert classify(200, {}, login_page, login_page, "") is None
 
 
+@pytest.mark.parametrize(
+    ("part", "login"),
+    [
+        ("login", True),
+        ("login.php", True),
+        ("loginpage", True),
+        ("LOGIN", True),
+        ("auth", True),
+        ("Auth", True),
+        ("authenticate", True),
+        ("authorize", True),
+        ("authorization", True),
+        ("authority-x", True),
+        ("author", False),
+        ("authors", False),
+        ("author-list", False),
+        ("authors-note", False),
+        ("oauth", False),
+        ("signin", False),
+        ("wp-login.php", False),
+    ],
+)
+def test_classify_reads_a_path_part_that_starts_with_login_or_auth_as_a_login_address(
+    part, login
+):
+    for final in (f"https://novel.test/{part}", f"https://novel.test/a/{part}/b?c=d"):
+        decision = classify(302, {}, PAGE, final, "")
+
+        assert isinstance(decision, LoginWallError) if login else decision is None
+
+
+def test_classify_finds_a_login_redirect_from_a_path_with_a_login_part():
+    requested = "https://novel.test/authentic-x/chapter-5.html"
+    same_part = "https://novel.test/authentic-x/chapter-5/"
+
+    assert isinstance(
+        classify(302, {}, requested, "https://novel.test/auth/login", ""),
+        LoginWallError,
+    )
+    assert classify(302, {}, requested, same_part, "") is None
+    assert classify(302, {}, requested, same_part.upper(), "") is None
+    assert classify(302, {}, PAGE, "https://novel.test/n/5?next=/login", "") is None
+
+
+def test_a_redirect_from_a_path_with_a_login_part_stops_only_at_a_new_one(serve):
+    chapter = "/authentic-x/chapter-5.html"
+    server = serve(
+        moved("/auth/login"), moved("/authentic-x/chapter-5/"), Reply(body=b"five")
+    )
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(LoginWallError):
+        fetcher.text(server.url + chapter)
+    assert fetcher.text(server.url + chapter) == "five"
+
+    assert server.paths == ["/robots.txt", chapter, chapter, "/authentic-x/chapter-5/"]
+
+
+def test_a_redirect_to_a_longer_login_word_gets_no_request(serve):
+    server = serve(moved("/authenticate?next=/n/5"), Reply(body=b"<form>Log in</form>"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(LoginWallError):
+        fetcher.text(server.url + "/n/5")
+
+    assert server.paths == ["/robots.txt", "/n/5"]
+
+
 def test_classify_429_gives_retry_with_the_wait():
     assert classify(429, {"Retry-After": "3"}, PAGE, PAGE, "") == Retry(3.0)
     assert classify(429, {}, PAGE, PAGE, "") == Retry(None)
