@@ -940,11 +940,13 @@ def answer(
     return response
 
 
-def replaced(*answers: requests.Response, delay: float) -> tuple[Fetcher, FakeSession]:
+def replaced(
+    *answers: requests.Response | Exception, delay: float
+) -> tuple[Fetcher, FakeSession]:
     clock = FakeClock()
     fetcher, _ = quiet_fetcher(delay=delay, clock=clock)
     session = FakeSession(*answers, clock=clock)
-    fetcher._session = session  # type: ignore[assignment]
+    fetcher._session = session
     return fetcher, session
 
 
@@ -983,20 +985,19 @@ def test_the_tool_and_the_client_read_one_host_from_an_address_with_a_backslash(
     assert local.paths == ["/robots.txt", "/a", "/%5C@evil.test/x"]
 
 
-def test_an_ipv6_address_of_this_machine_passes_the_check(monkeypatch):
-    session = FakeSession(answer(404), answer(body=b"a"), answer(body=b"b"))
-    fetcher, sleeps = quiet_fetcher(delay=0)
-    monkeypatch.setattr(fetcher, "_session", session)
+def test_an_ipv6_address_of_this_machine_passes_the_check():
+    fetcher, session = replaced(
+        answer(404), answer(body=b"a"), answer(body=b"b"), delay=0
+    )
 
     assert fetcher.content("http://[::1]:8000/a") == b"a"
     assert fetcher.content("http://[::1]:8000/b") == b"b"
 
-    assert session.urls == [
-        "http://[::1]:8000/robots.txt",
-        "http://[::1]:8000/a",
-        "http://[::1]:8000/b",
+    assert session.starts == [
+        (0.0, "http://[::1]:8000/robots.txt"),
+        (0.0, "http://[::1]:8000/a"),
+        (0.0, "http://[::1]:8000/b"),
     ]
-    assert sleeps == []
 
 
 @pytest.mark.parametrize(
@@ -1099,12 +1100,11 @@ def test_an_address_that_cannot_be_read_stops_with_a_fetch_error(
 
 @pytest.mark.parametrize("robots_fails", [True, False])
 def test_an_address_error_of_the_client_at_connect_time_is_a_fetch_error(
-    monkeypatch, robots_fails
+    robots_fails,
 ):
     error = LocationParseError("'a..b', label empty or too long")
-    session = FakeSession(error) if robots_fails else FakeSession(answer(404), error)
-    fetcher, _ = quiet_fetcher(delay=0)
-    monkeypatch.setattr(fetcher, "_session", session)
+    answers = (error,) if robots_fails else (answer(404), error)
+    fetcher, _ = replaced(*answers, delay=0)
 
     with pytest.raises(FetchError) as raised:
         fetcher.content("http://novel.test/a")
