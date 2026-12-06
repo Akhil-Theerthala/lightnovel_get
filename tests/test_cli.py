@@ -403,6 +403,26 @@ def test_a_wait_that_the_site_asks_for_is_shown(tmp_path, serve, capsys, monkeyp
     assert "127.0.0.1 asks for a wait of 1 second." in capsys.readouterr().out
 
 
+def test_the_wait_text_says_seconds_for_a_wait_of_30_seconds(
+    tmp_path, serve, capsys, monkeypatch
+):
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        "lightnovel_get.cli.Fetcher", functools.partial(Fetcher, sleep=sleeps.append)
+    )
+    server = serve(
+        Reply(status=503, headers={"Retry-After": "30"}),
+        Reply(body=JPEG, headers={"Content-Type": "image/jpeg"}),
+    )
+    source = FakeSource(a_novel(cover_url=server.url + "/covers/brass.png"))
+
+    code = run(source, NOVEL_URL, "-c", "1", "-o", str(tmp_path), "--delay", "0")
+
+    assert code == 0
+    assert sleeps == [30.0]
+    assert "127.0.0.1 asks for a wait of 30 seconds." in capsys.readouterr().out
+
+
 def test_novel_that_does_not_exist_returns_1(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     source = FakeSource(novel_error=NotFoundError(NOVEL_URL, "HTTP 404"))
@@ -616,6 +636,40 @@ def test_a_bot_check_for_a_cover_on_a_second_host_gives_a_book_with_no_cover(
     assert (
         "Warning: the book will have no cover. 127.0.0.1 returned a bot check."
         in message
+    )
+    assert "stop" not in message
+    book = epub.read_epub(str(tmp_path / "brass.epub"))
+    assert list(book.get_items_of_type(ebooklib.ITEM_COVER)) == []
+    assert len(chapter_documents(tmp_path / "brass.epub")) == 3
+
+
+def test_a_login_page_for_a_cover_on_a_second_host_gives_a_book_with_no_cover(
+    tmp_path, serve, closed_port_url, capsys
+):
+    server = serve(Reply(status=302, headers={"Location": "/auth/login"}))
+    novel = a_novel(
+        url=closed_port_url + "/dust-and-brass",
+        cover_url=server.url + "/covers/brass.png",
+    )
+    source = FakeSource(novel)
+
+    code = run(
+        source,
+        NOVEL_URL,
+        "-c",
+        "1-3",
+        "-o",
+        str(tmp_path / "brass.epub"),
+        "--delay",
+        "0",
+    )
+
+    assert code == 0
+    assert server.paths == ["/robots.txt", "/covers/brass.png"]
+    message = capsys.readouterr().err
+    assert (
+        "Warning: the book will have no cover. 127.0.0.1 asks for a login. "
+        "This tool does not log in." in message
     )
     assert "stop" not in message
     book = epub.read_epub(str(tmp_path / "brass.epub"))

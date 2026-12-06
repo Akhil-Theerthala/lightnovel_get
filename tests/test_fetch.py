@@ -190,6 +190,14 @@ def test_classify_challenge_page_with_no_header():
     assert classify(200, {}, PAGE, PAGE, CHALLENGE_PAGE) is None
 
 
+def test_classify_knows_a_challenge_page_by_its_cdn_cgi_marker():
+    head = '<html><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/v1">'
+
+    for status in (403, 503):
+        assert isinstance(classify(status, {}, PAGE, PAGE, head), BotCheckError)
+    assert classify(200, {}, PAGE, PAGE, head) is None
+
+
 def test_classify_login_redirect():
     login = "https://novel.test/auth/login?next=/the-lantern-archivist"
     author = "https://novel.test/author/mira-okonkwo-vale"
@@ -524,6 +532,30 @@ def test_crawl_delay_raises_the_interval(serve):
     fetcher.text(server.url + "/a")
     fetcher.text(server.url + "/b")
 
+    assert sleeps == [2.0, 2.0]
+
+
+def test_a_crawl_delay_below_the_delay_keeps_the_delay(serve):
+    rules = robots("User-agent: *\nCrawl-delay: 1\n")
+    server = serve(Reply(body=b"a"), Reply(body=b"b"), robots=rules)
+    fetcher, sleeps = quiet_fetcher(delay=3.0)
+
+    fetcher.text(server.url + "/a")
+    fetcher.text(server.url + "/b")
+
+    assert sleeps == [3.0, 3.0]
+
+
+def test_a_crawl_delay_applies_to_a_host_that_is_not_local(serve, novel_test):
+    rules = robots("User-agent: *\nCrawl-delay: 2\n")
+    server = serve(Reply(body=b"a"), Reply(body=b"b"), robots=rules)
+    site = server.url.replace("127.0.0.1", "novel.test")
+    fetcher, sleeps = quiet_fetcher(delay=0)
+
+    fetcher.text(site + "/a")
+    fetcher.text(site + "/b")
+
+    assert server.paths == ["/robots.txt", "/a", "/b"]
     assert sleeps == [2.0, 2.0]
 
 
