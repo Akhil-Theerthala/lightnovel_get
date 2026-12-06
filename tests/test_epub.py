@@ -207,6 +207,67 @@ def test_the_book_and_then_its_folder_are_synced_around_the_replace(
     assert synced_sizes == [path.stat().st_size]
 
 
+def test_a_folder_that_cannot_be_synced_does_not_fail_the_write(tmp_path: Path):
+    folder = tmp_path / "out"
+    folder.mkdir()
+    path = folder / "book.epub"
+    path.write_bytes(b"old")
+    folder.chmod(0o333)
+    try:
+        if os.access(folder, os.R_OK):
+            pytest.skip("this user can read a folder with the mode 333")
+        write_epub(a_book(1, 2, 3), path)
+    finally:
+        folder.chmod(0o755)
+
+    assert [entry.name for entry in folder.iterdir()] == ["book.epub"]
+    assert spine_documents(epub.read_epub(str(path))) == [
+        "title.xhtml",
+        "nav.xhtml",
+        "chapter-00001.xhtml",
+        "chapter-00002.xhtml",
+        "chapter-00003.xhtml",
+    ]
+
+
+def test_a_failed_folder_sync_does_not_fail_the_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "book.epub"
+    path.write_bytes(b"old")
+    fsync = os.fsync
+
+    def refuse_folder(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("the folder cannot be synced")
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", refuse_folder)
+
+    write_epub(a_book(1), path)
+
+    assert [entry.name for entry in tmp_path.iterdir()] == ["book.epub"]
+    assert metadata(epub.read_epub(str(path)), "title") == [BOOK.title]
+
+
+def test_a_failed_replace_keeps_the_existing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "book.epub"
+    path.write_bytes(b"old")
+
+    def refuse(source: str | Path, target: str | Path) -> None:
+        raise OSError("the file cannot be replaced")
+
+    monkeypatch.setattr(os, "replace", refuse)
+
+    with pytest.raises(OSError):
+        write_epub(a_book(1), path)
+
+    assert path.read_bytes() == b"old"
+    assert [entry.name for entry in tmp_path.iterdir()] == ["book.epub"]
+
+
 def test_each_entry_except_mimetype_is_deflated(tmp_path: Path):
     path = tmp_path / "book.epub"
 

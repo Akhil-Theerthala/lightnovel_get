@@ -121,13 +121,21 @@ def write_epub(book: Book, path: Path) -> None:
             file.flush()
             os.fsync(file.fileno())
         os.replace(partial, path)
-        folder = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(folder)
-        finally:
-            os.close(folder)
     finally:
         partial.unlink(missing_ok=True)
+
+    # The book is written. The folder sync only keeps its new name after a power
+    # loss, and some systems refuse it, such as Windows and a folder with no read access.
+    try:
+        folder = os.open(path.parent, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(folder)
+    except OSError:
+        pass
+    finally:
+        os.close(folder)
 
 
 def _xml_safe_book(book: Book) -> Book:
