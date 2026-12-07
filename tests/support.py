@@ -27,6 +27,7 @@ class Reply:
     status: int = 200
     body: bytes = b""
     headers: dict[str, str] = field(default_factory=dict)
+    repeated_headers: tuple[tuple[str, str], ...] = ()
 
 
 class LogLine(TypedDict):
@@ -62,7 +63,7 @@ class FixtureServer:
                     server.authorizations.append(self.headers.get("Authorization"))
                     server._record(self.path, user_agent, reply, arrived)
                 self.send_response(reply.status)
-                for name, value in reply.headers.items():
+                for name, value in (*reply.headers.items(), *reply.repeated_headers):
                     self.send_header(name, value)
                 if "Content-Length" not in reply.headers:
                     self.send_header("Content-Length", str(len(reply.body)))

@@ -87,7 +87,8 @@ class Waiting:
 def classify(
     status: int, headers: Mapping[str, str], requested: str, final: str, head: str
 ) -> FetchError | Retry | None:
-    if headers.get("cf-mitigated", "").lower() == "challenge" or (
+    mitigated = headers.get("cf-mitigated", "").split(",")
+    if "challenge" in {value.strip().lower() for value in mitigated} or (
         status in (403, 503) and _is_challenge(head)
     ):
         return BotCheckError(requested, f"HTTP {status}, a bot check")

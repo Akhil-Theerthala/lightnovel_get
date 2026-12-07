@@ -1789,3 +1789,34 @@ def test_an_error_of_the_client_that_the_tool_does_not_know_gets_no_python_text(
 
     start = "could not be read: " if robots_fails else ""
     assert raised.value.reason == start + UNREADABLE_ANSWER
+
+
+@pytest.mark.parametrize(
+    ("value", "bot_check"),
+    [
+        ("challenge, challenge", True),
+        ("Challenge , other", True),
+        ("other,CHALLENGE", True),
+        ("challenged", False),
+        ("no-challenge", False),
+        ("other", False),
+    ],
+)
+def test_classify_reads_each_value_of_a_cf_mitigated_header(value, bot_check):
+    decision = classify(200, {"cf-mitigated": value}, PAGE, PAGE, "<p>Chapter</p>")
+
+    if bot_check:
+        assert isinstance(decision, BotCheckError)
+    else:
+        assert decision is None
+
+
+def test_a_cf_mitigated_header_that_comes_two_times_is_a_bot_check(serve):
+    two_times = (("cf-mitigated", "challenge"),) * 2
+    server = serve(Reply(body=b"page", repeated_headers=two_times), Reply(body=b"late"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(BotCheckError):
+        fetcher.text(server.url + "/page")
+
+    assert server.paths == ["/robots.txt", "/page"]
