@@ -1128,7 +1128,7 @@ HOSTILE_LOCATIONS = [
     "no-scheme/x",
     "//other.test:{port}/x",
     "\\\\other.test:{port}/x",
-    "//127.0.0.1:1/x",
+    "//127.0.0.1:{closed}/x",
     "file:///etc/passwd",
     "file://localhost/etc/passwd",
     "FILE:///etc/hosts",
@@ -1154,13 +1154,16 @@ HOSTILE_LOCATIONS = [
 
 @pytest.mark.parametrize("location", HOSTILE_LOCATIONS)
 def test_each_hostile_location_gives_a_fetch_error_or_an_answer(
-    serve, novel_test, location
+    serve, novel_test, closed_port_url, location
 ):
     target = serve(Reply(body=b"z"))
+    closed = closed_port_url.rsplit(":", 1)[1]
     raw = (
         location
         if isinstance(location, bytes)
-        else location.replace("{port}", port_of(target)).encode()
+        else location.replace("{port}", port_of(target))
+        .replace("{closed}", closed)
+        .encode()
     )
     start = serve(moved(raw.decode("latin-1")), Reply(body=b"z"))
     fetcher, _ = quiet_fetcher(delay=0, timeout=2.0)
@@ -1865,3 +1868,32 @@ def test_a_charset_that_python_can_use_is_used(serve):
     fetcher, _ = quiet_fetcher(delay=0)
 
     assert fetcher.text(server.url + "/page") == "é"
+
+
+@pytest.mark.parametrize(
+    ("address", "starts"),
+    [
+        (
+            "http://novel.test\\@127.0.0.1/a",
+            [
+                (0.0, "http://novel.test/robots.txt"),
+                (0.5, "http://novel.test/%5C@127.0.0.1/a"),
+            ],
+        ),
+        (
+            "http://127.0.0.1\\@novel.test/a",
+            [
+                (0.0, "http://127.0.0.1/robots.txt"),
+                (0.0, "http://127.0.0.1/%5C@novel.test/a"),
+            ],
+        ),
+    ],
+)
+def test_the_floor_of_the_first_address_reads_the_host_of_the_normal_form(
+    address, starts
+):
+    fetcher, session = replaced(answer(404), answer(body=b"a"), delay=0)
+
+    assert fetcher.content(address) == b"a"
+
+    assert session.starts == starts
