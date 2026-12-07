@@ -50,7 +50,7 @@ When the input is not a terminal, the tool asks no questions. A missing `--chapt
 | `-c`, `--chapters SPEC` | The chapters to download. | `all` |
 | `-o`, `--output PATH` | A directory, or a file path that ends in `.epub`. | The current directory |
 | `--source NAME` | The site to use for a novel name. | `novelfull` |
-| `--delay SECONDS` | The least time from the start of one request to a host name to the start of the next request to that host name. For a host name that is not `localhost`, `127.0.0.1` or `::1`, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. The tool rounds a `Crawl-delay` with a fraction up to whole seconds. | `1.0` |
+| `--delay SECONDS` | The least time from the start of one request to a host name to the start of the next request to that host name. For a host name that is not `localhost`, `127.0.0.1` or `::1`, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. The tool rounds a `Crawl-delay` with a fraction up to whole seconds. A `Crawl-delay` of more than 120 seconds stops the download. | `1.0` |
 | `--version` | Print the version. | |
 
 The default file name is `<Title>.epub` for the full novel and `<Title> (<chapters>).epub` for a part.
@@ -89,28 +89,35 @@ novelfull.com asks for a wait of 30 seconds.
 
 A wait of more than 120 seconds stops the download.
 
+An answer that the HTTP client cannot read gets no second try. An example is a body that does not match its `Content-Encoding` header. The message then says `the site sent an answer that the tool cannot read`.
+
 The interval is for each host name. The tool reads one robots.txt file for each scheme, host name and port, before the first request to them. Thus `http://novelfull.com` and `https://novelfull.com` have two robots.txt files and one interval. The default port of a scheme (80 for `http`, 443 for `https`) is the same as no port. When two robots.txt files of one host name give two `Crawl-delay` values, the tool uses the longer one. A host name with a dot at its end is the same host name. Thus `novelfull.com.` and `novelfull.com` have one interval and, for each scheme and port, one robots.txt file.
+
+The tool reads a robots.txt file as UTF-8, also when the answer names a different charset. A byte order mark at the start of the file is not a part of the text. A `Crawl-delay` of more than 120 seconds stops the download before the first request for a page of that scheme, host name and port. A robots.txt file that the tool cannot use, such as a file with a number of thousands of digits, also stops the download.
 
 The tool follows a redirect as a new request. For a new scheme, host name or port, it reads the robots.txt file first. Then it obeys the rules of that file and waits the interval. It follows 5 redirects for one address at most. The tool does not follow a redirect to an address that does not start with `http://` or `https://`, or to an address that has a user name or a password. It sends no request to that address, and the stop message names the redirect.
 
-The tool checks each address in the form that it sends. In that form, `%2e` is a dot, the path has no `.` or `..` parts, and the address has no `#` part. Thus the robots.txt rules for `/secret` apply to `/a/%2e%2e/secret`, and a rule that ends with `$` applies to an address with a `#` part.
+The tool checks each address in the form that it sends. In that form, `%2e` is a dot, the path has no `.` or `..` parts, and the address has no `#` part. Also, the host name is in small letters, a space is `%20`, and an empty `;` or `?` at the end is not sent. Thus the robots.txt rules for `/secret` apply to `/a/%2e%2e/secret`, and a rule that ends with `$` applies to an address with a `#` part.
 
-A login address is an address whose path has a part that starts with `login` or `auth`, in capital or small letters. Examples are `/login.php`, `/auth/` and `/oauth/authorize`. A part that starts with `author` or `authors` and continues with no letter, such as `/author/` or `/authors-note`, is not a login part. A redirect is not to a login address when the requested path also has each of its login parts. The tool sends no request to a login address. The tool does not know other login pages, such as `/signin` or `/wp-login.php`.
+A login address is an address whose path has a part that starts with `login` or `auth`, in capital or small letters. Examples are `/login.php`, `/auth/` and `/oauth/authorize`. A part that starts with `author` or `authors` and continues with no letter, such as `/author/` or `/authors-note`, is not a login part. A redirect is not to a login address when the requested path also has each of its login parts. The tool does not follow a redirect to a login address, and it sends no request to the target of such a redirect. An address that you type, or that a page gives, gets a request also when its path has a login part. The tool does not know other login pages, such as `/signin` or `/wp-login.php`.
 
-The tool sends no user name and no password. It does not read a netrc file, also when the `NETRC` variable names one. It uses the proxy settings of the environment, such as `HTTPS_PROXY`.
+The tool sends no user name and no password to a site. It does not read a netrc file, also when the `NETRC` variable names one. It uses the proxy settings of the environment, such as `HTTPS_PROXY`. A user name and a password in a proxy setting go to that proxy only.
 
 The tool stops at once, with no second try, when it finds one of these. The cover has exceptions, which come after the table.
 
 | The tool finds | The message |
 |---|---|
-| A bot check, by the `cf-mitigated` header or by a challenge page | `novelfull.com returned a bot check. This tool does not go around bot checks. Try again later.` |
+| A bot check, by a `cf-mitigated` header with the value `challenge` or by a challenge page | `novelfull.com returned a bot check. This tool does not go around bot checks. Try again later.` |
 | A redirect to a login address | `novelfull.com asks for a login. This tool does not log in.` |
 | A robots.txt rule for the address | `The robots.txt file of novelfull.com does not permit this address. The tool stops.` |
 | A robots.txt file that the site cannot send (HTTP 5xx or no connection) | `The robots.txt file of novelfull.com could not be read: HTTP 503. The tool stops.` |
+| A robots.txt answer that the HTTP client cannot read | `The robots.txt file of novelfull.com could not be read: the site sent an answer that the tool cannot read. The tool stops.` |
+| A robots.txt file that the tool cannot use | `The robots.txt file of novelfull.com could not be read: the tool cannot use the content of the file. The tool stops.` |
+| A `Crawl-delay` of more than 120 seconds | `The robots.txt file of novelfull.com asks for more than 120 seconds between two requests. The tool stops.` |
 
 The tool asks for the cover before the chapters. For the cover, these do not stop the run. The tool shows a warning, writes the book with no cover, and sends no more requests for the cover:
 
-- The robots.txt file does not permit the cover address, or the tool cannot read the robots.txt file of the cover host.
+- The robots.txt file of the cover host does not permit the cover address, or it gives one of the other robots.txt rows of the table.
 - An address with a different scheme, host name or port from the novel address returns a bot check or a login page for the cover.
 
 A bot check or a login page for the cover from the scheme, host name and port of the novel address stops the run, as for a chapter.
