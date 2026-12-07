@@ -694,6 +694,24 @@ def test_a_bot_check_for_a_cover_stops_the_run_when_the_novel_address_cannot_be_
     )
 
 
+def test_a_login_page_for_a_cover_stops_the_run_when_the_novel_address_cannot_be_read(
+    tmp_path, serve, capsys
+):
+    server = serve(Reply(status=302, headers={"Location": "/auth/login"}))
+    novel = a_novel(url="http://[::1/dust-and-brass", cover_url=server.url + "/c.png")
+    source = FakeSource(novel)
+
+    code = run(source, NOVEL_URL, "-c", "1-3", "-o", str(tmp_path), "--delay", "0")
+
+    assert code == 1
+    assert server.paths == ["/robots.txt", "/c.png"]
+    assert source.chapter_requests == []
+    assert epub_files(tmp_path) == []
+    assert "The cover stopped the run. 127.0.0.1 asks for a login." in (
+        capsys.readouterr().err
+    )
+
+
 def test_a_bot_check_for_a_cover_on_the_default_port_of_the_novel_host_stops_the_run(
     tmp_path, capsys, monkeypatch
 ):
