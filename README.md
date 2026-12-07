@@ -89,11 +89,11 @@ novelfull.com asks for a wait of 30 seconds.
 
 A wait of more than 120 seconds stops the download.
 
-An answer that the HTTP client cannot read gets no second try. An example is a body that does not match its `Content-Encoding` header. The message then says `the site sent an answer that the tool cannot read`.
+Two kinds of answer that the HTTP client cannot read get no second try: a body that does not match its `Content-Encoding` header, and a `Content-Length` header with two different values. For them, the message says `the site sent an answer that the tool cannot read`.
 
 The interval is for each host name. The tool reads one robots.txt file for each scheme, host name and port, before the first request to them. Thus `http://novelfull.com` and `https://novelfull.com` have two robots.txt files and one interval. The default port of a scheme (80 for `http`, 443 for `https`) is the same as no port. When two robots.txt files of one host name give two `Crawl-delay` values, the tool uses the longer one. A host name with a dot at its end is the same host name. Thus `novelfull.com.` and `novelfull.com` have one interval and, for each scheme and port, one robots.txt file.
 
-The tool reads a robots.txt file as UTF-8, also when the answer names a different charset. A byte order mark at the start of the file is not a part of the text. A `Crawl-delay` of more than 120 seconds stops the download before the first request for a page of that scheme, host name and port. A robots.txt file that the tool cannot use, such as a file with a number of thousands of digits, also stops the download.
+The tool reads a robots.txt file as UTF-8, also when the answer names a different charset. A byte order mark at the start of the file is not a part of the text. A `Crawl-delay` of more than 120 seconds stops the download before the first request for a page of that scheme, host name and port. A robots.txt file that the tool cannot use, such as a file whose `Crawl-delay` line under `User-agent: *` has 5000 digits, also stops the download.
 
 The tool follows a redirect as a new request. For a new scheme, host name or port, it reads the robots.txt file first. Then it obeys the rules of that file and waits the interval. It follows 5 redirects for one address at most. The tool does not follow a redirect to an address that does not start with `http://` or `https://`, or to an address that has a user name or a password. It sends no request to that address, and the stop message names the redirect.
 
@@ -111,7 +111,7 @@ The tool stops at once, with no second try, when it finds one of these. The cove
 | A redirect to a login address | `novelfull.com asks for a login. This tool does not log in.` |
 | A robots.txt rule for the address | `The robots.txt file of novelfull.com does not permit this address. The tool stops.` |
 | A robots.txt file that the site cannot send (HTTP 5xx or no connection) | `The robots.txt file of novelfull.com could not be read: HTTP 503. The tool stops.` |
-| A robots.txt answer that the HTTP client cannot read | `The robots.txt file of novelfull.com could not be read: the site sent an answer that the tool cannot read. The tool stops.` |
+| A robots.txt answer with a body that does not match its `Content-Encoding` header, or with two different `Content-Length` values | `The robots.txt file of novelfull.com could not be read: the site sent an answer that the tool cannot read. The tool stops.` |
 | A robots.txt file that the tool cannot use | `The robots.txt file of novelfull.com could not be read: the tool cannot use the content of the file. The tool stops.` |
 | A `Crawl-delay` of more than 120 seconds | `The robots.txt file of novelfull.com asks for more than 120 seconds between two requests. The tool stops.` |
 
