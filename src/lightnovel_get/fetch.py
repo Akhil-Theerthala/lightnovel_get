@@ -382,7 +382,6 @@ def _classify(response: requests.Response, url: str) -> FetchError | Retry | Non
 
 
 def _robots_file(content: bytes) -> tuple[RobotFileParser, int]:
-    # RobotFileParser.read decodes the file in this way, whatever the charset of the answer.
     text = content.decode("utf-8", "surrogateescape").removeprefix("\ufeff")
     robots = RobotFileParser()
     robots.parse([_whole_crawl_delay(line) for line in text.splitlines()])
