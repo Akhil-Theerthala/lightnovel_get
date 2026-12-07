@@ -1,7 +1,10 @@
+import encodings
+import pkgutil
 import random
 import socket
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from encodings.aliases import aliases
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 
@@ -1820,3 +1823,45 @@ def test_a_cf_mitigated_header_that_comes_two_times_is_a_bot_check(serve):
         fetcher.text(server.url + "/page")
 
     assert server.paths == ["/robots.txt", "/page"]
+
+
+@pytest.mark.parametrize("charset", ["undefined", "idna"])
+def test_a_charset_that_python_cannot_use_gives_the_page_as_utf_8(serve, charset):
+    page = Reply(
+        body="café".encode(), headers={"Content-Type": f"text/html; charset={charset}"}
+    )
+    server = serve(page)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/page") == "café"
+
+
+CODEC_NAMES = sorted(
+    {
+        *aliases,
+        *aliases.values(),
+        *(module.name for module in pkgutil.iter_modules(encodings.__path__)),
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "charset",
+    [*CODEC_NAMES, "", "x" * 5000, "utf\x00-8"],
+    ids=lambda charset: ascii(charset[:20]),
+)
+def test_no_charset_of_a_page_gives_an_error(charset):
+    page = answer(body=b"\xff\xfe\x00+AGE-\x80 caf\xc3\xa9 \xe9\xc3")
+    page.headers["Content-Type"] = f"text/html; charset={charset}"
+    page.encoding = requests.utils.get_encoding_from_headers(page.headers)
+    fetcher, _ = replaced(answer(404), page, delay=0)
+
+    assert isinstance(fetcher.text("http://novel.test/page"), str)
+
+
+def test_a_charset_that_python_can_use_is_used(serve):
+    latin_1 = {"Content-Type": "text/html; charset=iso-8859-1"}
+    server = serve(Reply(body=b"\xe9", headers=latin_1))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/page") == "é"

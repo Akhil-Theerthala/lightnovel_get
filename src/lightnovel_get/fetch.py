@@ -178,7 +178,11 @@ class Fetcher:
         # Without a charset, requests decodes text as ISO-8859-1, which damages UTF-8 pages.
         if "charset" not in response.headers.get("Content-Type", "").lower():
             response.encoding = "utf-8"
-        return response.text
+        try:
+            return response.text
+        except ValueError:
+            # Some charsets that Python knows, such as idna, cannot decode a page.
+            return response.content.decode("utf-8", "replace")
 
     def content(self, url: str) -> bytes:
         return self._get(url).content
