@@ -1721,6 +1721,9 @@ def a_robots_file(rng: random.Random) -> bytes:
             content += BYTE_ORDER_MARK
         if rng.random() < 0.05:
             content += b"\x00"
+    if rng.random() < 0.1:
+        at = rng.randrange(len(content) + 1)
+        content = content[:at] + BYTE_ORDER_MARK + content[at:]
     if rng.random() < 0.3:
         content = BYTE_ORDER_MARK * rng.randrange(1, 3) + content
     return content
