@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlparse, urlsplit, urlunparse
 from urllib.robotparser import RobotFileParser
 
 import requests
+from urllib3.exceptions import LocationValueError
 
 from lightnovel_get import __version__
 
@@ -30,10 +31,17 @@ _UNREADABLE_ADDRESS = "the tool cannot read the address"
 _UNUSABLE_ROBOTS = "could not be read: the tool cannot use the content of the file"
 _NOT_HTTP = "the address does not start with http:// or https://"
 _USER = "the address has a user name or a password"
+_UNREADABLE_ANSWER = "the site sent an answer that the tool cannot read"
 _LOST = (
     requests.Timeout,
     requests.ConnectionError,
     requests.exceptions.ChunkedEncodingError,
+)
+_ADDRESS_ERRORS = (
+    requests.exceptions.InvalidURL,
+    requests.exceptions.MissingSchema,
+    requests.exceptions.InvalidSchema,
+    LocationValueError,
 )
 
 
@@ -388,11 +396,11 @@ def _whole_crawl_delay(line: str) -> str:
 def _describe(error: Exception) -> str:
     if isinstance(error, requests.Timeout):
         return "the request timed out"
-    if isinstance(error, ValueError):
-        return _UNREADABLE_ADDRESS
     if isinstance(error, _LOST):
         return "the connection failed"
-    return str(error)
+    if isinstance(error, _ADDRESS_ERRORS):
+        return _UNREADABLE_ADDRESS
+    return _UNREADABLE_ANSWER
 
 
 def same_origin(first: str, second: str) -> bool:

@@ -1735,3 +1735,57 @@ def test_no_content_of_a_robots_txt_file_gives_an_error_that_is_not_a_robots_err
             results.add(error.reason)
 
     assert {"answer", "does not permit this address", UNUSABLE, TOO_SLOW} <= results
+
+
+UNREADABLE_ANSWER = "the site sent an answer that the tool cannot read"
+UNREADABLE_ANSWERS = pytest.mark.parametrize(
+    "reply",
+    [
+        Reply(body=b"hello", headers={"Content-Length": "5, 6"}),
+        Reply(body=b"hello", headers={"Content-Encoding": "gzip"}),
+        Reply(body=b"hello", headers={"Content-Encoding": "deflate"}),
+    ],
+    ids=["Content-Length 5, 6", "gzip", "deflate"],
+)
+
+
+@UNREADABLE_ANSWERS
+def test_an_answer_that_the_client_cannot_read_gives_a_true_cause(serve, reply):
+    server = serve(reply, Reply(body=b"late"))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(server.url + "/page")
+
+    assert type(raised.value) is FetchError
+    assert raised.value.reason == UNREADABLE_ANSWER
+    assert server.paths == ["/robots.txt", "/page"]
+
+
+@UNREADABLE_ANSWERS
+def test_a_robots_txt_answer_that_the_client_cannot_read_gives_a_true_cause(
+    serve, reply
+):
+    server = serve(Reply(body=b"late"), robots=reply)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/page")
+
+    assert raised.value.reason == "could not be read: " + UNREADABLE_ANSWER
+    assert server.paths == ["/robots.txt"]
+
+
+@pytest.mark.parametrize("robots_fails", [True, False])
+def test_an_error_of_the_client_that_the_tool_does_not_know_gets_no_python_text(
+    robots_fails,
+):
+    error = requests.RequestException("a text of the client library")
+    answers = (error,) if robots_fails else (answer(404), error)
+    fetcher, _ = replaced(*answers, delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.content("http://novel.test/a")
+
+    start = "could not be read: " if robots_fails else ""
+    assert raised.value.reason == start + UNREADABLE_ANSWER
