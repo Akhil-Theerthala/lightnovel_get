@@ -250,8 +250,14 @@ class Fetcher:
         lines = response.text.splitlines() if response.ok else []
         robots = RobotFileParser()
         robots.parse([_whole_crawl_delay(line) for line in lines])
+        crawl_delay = int(robots.crawl_delay(AGENT) or 0)
+        if crawl_delay > self._max_wait:
+            raise RobotsError(
+                url,
+                f"asks for more than {self._max_wait:g} seconds between two requests",
+            )
         pace = self._pace(page)
-        pace.interval = max(pace.interval, float(robots.crawl_delay(AGENT) or 0))
+        pace.interval = max(pace.interval, float(crawl_delay))
         return robots
 
     def _pace(self, address: _Address) -> _Pace:

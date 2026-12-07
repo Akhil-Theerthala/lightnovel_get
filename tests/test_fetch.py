@@ -1514,3 +1514,54 @@ def test_a_request_through_a_proxy_has_the_text_that_the_tool_checked(
     assert fetcher.text(site + path) == "open"
 
     assert proxy.paths == [site + "/robots.txt", *checked]
+
+
+TOO_SLOW = "asks for more than 120 seconds between two requests"
+
+
+@pytest.mark.parametrize("value", ["121", "120.5", "10000000000"])
+def test_a_crawl_delay_above_the_limit_stops_before_the_first_page_request(
+    serve, value
+):
+    rules = robots(f"User-agent: *\nCrawl-delay: {value}\n")
+    server = serve(Reply(body=b"late"), robots=rules)
+    fetcher, sleeps = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/a")
+
+    assert raised.value.reason == TOO_SLOW
+    assert server.paths == ["/robots.txt"]
+    assert sleeps == []
+
+
+def test_a_crawl_delay_at_the_limit_is_used():
+    fetcher, session = replaced(
+        answer(body=b"User-agent: *\nCrawl-delay: 120\n"), answer(body=b"a"), delay=0
+    )
+
+    assert fetcher.content("http://novel.test/a") == b"a"
+
+    assert [start for start, _ in session.starts] == [0.0, 120.0]
+
+
+def test_a_crawl_delay_above_the_limit_changes_no_interval():
+    fetcher, session = replaced(
+        answer(body=b"User-agent: *\nCrawl-delay: 300\n"),
+        answer(404),
+        answer(body=b"a"),
+        answer(body=b"b"),
+        delay=1.0,
+    )
+
+    with pytest.raises(RobotsError):
+        fetcher.content("https://novel.test/a")
+    assert fetcher.content("http://novel.test/a") == b"a"
+    assert fetcher.content("http://novel.test/b") == b"b"
+
+    assert session.starts == [
+        (0.0, "https://novel.test/robots.txt"),
+        (1.0, "http://novel.test/robots.txt"),
+        (2.0, "http://novel.test/a"),
+        (3.0, "http://novel.test/b"),
+    ]
