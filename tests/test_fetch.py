@@ -1,3 +1,4 @@
+import random
 import socket
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -1565,3 +1566,172 @@ def test_a_crawl_delay_above_the_limit_changes_no_interval():
         (2.0, "http://novel.test/a"),
         (3.0, "http://novel.test/b"),
     ]
+
+
+CAFE = "User-agent: *\nDisallow: /café\n".encode()
+UNUSABLE = "could not be read: the tool cannot use the content of the file"
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        None,
+        "text/plain",
+        "text/plain; charset=iso-8859-1",
+        "text/plain; charset=utf-16",
+        "text/plain; charset=undefined",
+        "text/plain; charset=idna",
+        "text/html",
+    ],
+)
+def test_a_robots_txt_file_is_read_as_utf_8_whatever_the_headers_say(
+    serve, content_type
+):
+    headers = {} if content_type is None else {"Content-Type": content_type}
+    server = serve(Reply(body=b"late"), robots=Reply(body=CAFE, headers=headers))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/café")
+
+    assert raised.value.reason == "does not permit this address"
+    assert server.paths == ["/robots.txt"]
+
+
+@pytest.mark.parametrize("agent", ["*", "lightnovel-get"])
+def test_a_byte_order_mark_at_the_start_of_a_robots_txt_file_is_ignored(serve, agent):
+    rules = f"\N{BYTE ORDER MARK}User-agent: {agent}\nDisallow: /private\n".encode()
+    utf_8 = {"Content-Type": "text/plain; charset=utf-8"}
+    server = serve(Reply(body=b"late"), robots=Reply(body=rules, headers=utf_8))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError):
+        fetcher.text(server.url + "/private")
+
+    assert server.paths == ["/robots.txt"]
+
+
+def test_a_byte_that_is_not_utf_8_in_a_robots_txt_rule_stays_that_byte(serve):
+    rules = Reply(
+        body=b"User-agent: *\nDisallow: /caf\xe9\n",
+        headers={"Content-Type": "text/plain"},
+    )
+    server = serve(Reply(body=b"open"), robots=rules)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError):
+        fetcher.text(server.url + "/caf%E9")
+    assert fetcher.text(server.url + "/caf%C3%A9") == "open"
+
+    assert server.paths == ["/robots.txt", "/caf%C3%A9"]
+
+
+@pytest.mark.parametrize(
+    ("rules", "reason"),
+    [
+        (b"User-agent: *\nCrawl-delay: 1" + b"0" * 400 + b"\n", TOO_SLOW),
+        (b"User-agent: *\nCrawl-delay: 1" + b"0" * 400 + b".5\n", TOO_SLOW),
+        (b"User-agent: *\nCrawl-delay: " + b"7" * 5000 + b"\n", UNUSABLE),
+        (b"User-agent: otherbot\nRequest-rate: 1/" + b"7" * 5000 + b"\n", UNUSABLE),
+    ],
+    ids=["C 401 digits", "D 401 digits and .5", "E 5000 digits", "E2 request rate"],
+)
+def test_a_number_that_the_tool_cannot_use_in_a_robots_txt_file_stops_the_run(
+    serve, rules, reason
+):
+    plain = {"Content-Type": "text/plain"}
+    server = serve(Reply(body=b"late"), robots=Reply(body=rules, headers=plain))
+    fetcher, sleeps = quiet_fetcher(delay=0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/x")
+
+    assert raised.value.reason == reason
+    assert server.paths == ["/robots.txt"]
+    assert sleeps == []
+
+
+LINE_ENDS = [
+    *(b"\n", b"\r\n", b"\r", b"\x0b", b"\x0c", b"\x1c", b"\x1d", b"\x1e"),
+    *(
+        end.encode()
+        for end in ("\x85", "\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}")
+    ),
+]
+BYTE_ORDER_MARK = "\N{BYTE ORDER MARK}".encode()
+RULE_PATHS = [
+    *(b"", b"/", b"/x", b"/*", b"/*.pdf$", b"/a$b", b"/$", b"$", b"*", b"/a*b**c"),
+    *(b"/caf\xe9", "/café".encode(), b"/%E9", b"/%e9", b"/%zz", b"/%", b"/%2F"),
+    *(b"/x?q=%2e", b"/private", b"/\x00", b"\xff\xfe", b"/" + b"*a" * 300),
+]
+PAGE_PATHS = [
+    *("/x", "/", "/caf%E9", "/caf%C3%A9", "/private", "/a*b", "/x.pdf"),
+    *("/%2e%2e/x", "/x?q=..", "/%25", "/a$b", "/robots.txt"),
+]
+
+
+def a_number(rng: random.Random) -> bytes:
+    size = rng.choice([1, 2, 3, 4, 120, 400, 4300, 4301, 6000])
+    digits = bytes(rng.choice(b"0123456789") for _ in range(size))
+    return rng.choice(
+        [
+            *(digits, digits + b".5", b"." + digits, digits + b".", b"0." + digits),
+            *(b"-" + digits, b"+" + digits, digits + b"e3", b"1e400", b"inf", b"nan"),
+            *(b"0x1F", b"12abc", b"", b" ", b"120", b"120.0", b"120.5", b"121"),
+            *("١٢".encode(), "١٢٠.٥".encode(), "１２".encode(), "²".encode()),
+            *(digits + b"/" + digits, b"1/0", b"/", digits + b"/"),
+        ]
+    )
+
+
+def a_robots_line(rng: random.Random) -> bytes:
+    agent = rng.choice([b"*", b"lightnovel-get", b"LightNovel-Get/1.0", b"otherbot"])
+    choice = rng.randrange(9)
+    if choice == 0:
+        return rng.choice([b"User-agent: ", b"user-agent:", b"USER-AGENT : "]) + agent
+    if choice == 1:
+        field = rng.choice([b"Disallow: ", b"Allow: ", b"disallow:"])
+        return field + rng.choice(RULE_PATHS)
+    if choice == 2:
+        return rng.choice([b"Crawl-delay: ", b"crawl-delay :"]) + a_number(rng)
+    if choice == 3:
+        return b"Request-rate: " + a_number(rng)
+    if choice == 4:
+        return rng.choice([b"# a comment", b"Sitemap: /s.xml", b"Host: a.test", b""])
+    if choice == 5:
+        return bytes(rng.randrange(256) for _ in range(rng.randrange(40)))
+    if choice == 6:
+        return rng.choice([b"Disallow /x", b":", b"::", b"\x00", b"Crawl-delay"])
+    if choice == 7:
+        return b"Crawl-delay: " + a_number(rng) + b" # " + a_number(rng)
+    return a_number(rng)
+
+
+def a_robots_file(rng: random.Random) -> bytes:
+    content = b""
+    for _ in range(rng.randrange(12)):
+        content += a_robots_line(rng) + rng.choice(LINE_ENDS)
+        if rng.random() < 0.1:
+            content += BYTE_ORDER_MARK
+        if rng.random() < 0.05:
+            content += b"\x00"
+    if rng.random() < 0.3:
+        content = BYTE_ORDER_MARK * rng.randrange(1, 3) + content
+    return content
+
+
+def test_no_content_of_a_robots_txt_file_gives_an_error_that_is_not_a_robots_error():
+    rng = random.Random(20261207)
+    results: set[str] = set()
+
+    for _ in range(300):
+        fetcher, _ = replaced(
+            answer(body=a_robots_file(rng)), answer(body=b"page"), delay=0
+        )
+        try:
+            assert fetcher.text("http://novel.test" + rng.choice(PAGE_PATHS)) == "page"
+            results.add("answer")
+        except RobotsError as error:
+            results.add(error.reason)
+
+    assert {"answer", "does not permit this address", UNUSABLE, TOO_SLOW} <= results

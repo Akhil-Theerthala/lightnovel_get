@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import math
 import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from decimal import ROUND_CEILING, Decimal
 from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlparse, urlsplit, urlunparse
 from urllib.robotparser import RobotFileParser
@@ -27,6 +27,7 @@ _PREPARATIONS = 5
 _TOO_MANY_REDIRECTS = f"the site sent more than {_MAX_REDIRECTS} redirects"
 _UNREADABLE_LOCATION = "the site sent a redirect with a Location that is not an address"
 _UNREADABLE_ADDRESS = "the tool cannot read the address"
+_UNUSABLE_ROBOTS = "could not be read: the tool cannot use the content of the file"
 _NOT_HTTP = "the address does not start with http:// or https://"
 _USER = "the address has a user name or a password"
 _LOST = (
@@ -247,10 +248,10 @@ class Fetcher:
             address = target
         if response.status_code >= 500:
             raise RobotsError(url, f"could not be read: HTTP {response.status_code}")
-        lines = response.text.splitlines() if response.ok else []
-        robots = RobotFileParser()
-        robots.parse([_whole_crawl_delay(line) for line in lines])
-        crawl_delay = int(robots.crawl_delay(AGENT) or 0)
+        try:
+            robots, crawl_delay = _robots_file(response.content if response.ok else b"")
+        except (ValueError, ArithmeticError) as error:
+            raise RobotsError(url, _UNUSABLE_ROBOTS) from error
         if crawl_delay > self._max_wait:
             raise RobotsError(
                 url,
@@ -367,13 +368,21 @@ def _classify(response: requests.Response, url: str) -> FetchError | Retry | Non
     return classify(response.status_code, response.headers, url, final, head)
 
 
+def _robots_file(content: bytes) -> tuple[RobotFileParser, int]:
+    # RobotFileParser.read decodes the file in this way, whatever the charset of the answer.
+    text = content.decode("utf-8", "surrogateescape").removeprefix("\ufeff")
+    robots = RobotFileParser()
+    robots.parse([_whole_crawl_delay(line) for line in text.splitlines()])
+    return robots, int(robots.crawl_delay(AGENT) or 0)
+
+
 def _whole_crawl_delay(line: str) -> str:
     # RobotFileParser ignores a Crawl-delay with a fraction, so round it up first.
     field, _, value = line.partition("#")[0].partition(":")
     number = _FRACTION.fullmatch(value)
     if field.strip().lower() != "crawl-delay" or number is None:
         return line
-    return f"Crawl-delay: {math.ceil(float(number[1]))}"
+    return f"Crawl-delay: {Decimal(number[1]).to_integral_value(ROUND_CEILING)}"
 
 
 def _describe(error: Exception) -> str:
