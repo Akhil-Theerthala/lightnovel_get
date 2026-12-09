@@ -1022,6 +1022,7 @@ def test_a_repeated_chapter_key_is_downloaded_one_time(tmp_path, capsys):
     ]
     shown = capsys.readouterr()
     assert shown.err == ""
+    assert "│ Chapters  4 " in shown.out
     assert shown.out.splitlines()[-1].startswith(
         f"Saved {tmp_path / 'Dust and Brass.epub'} (3 chapters, "
     )
