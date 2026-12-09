@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlparse, urlsplit, urlunparse
 from urllib.robotparser import RobotFileParser
 
 import requests
+from requests.structures import CaseInsensitiveDict
 from urllib3.exceptions import LocationValueError
 
 from lightnovel_get import __version__
@@ -23,6 +24,7 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _CHALLENGE_MARKERS = ("<title>just a moment...</title>", "/cdn-cgi/challenge-platform/")
 _LOGIN_PART = re.compile(r"(?!authors?(?![a-z]))(?:login|auth)", re.IGNORECASE)
 _FRACTION = re.compile(r"\s*(\d*\.\d+|\d+\.)\s*")
+_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
 _MAX_REDIRECTS = 5
 _PREPARATIONS = 5
 _TOO_MANY_REDIRECTS = f"the site sent more than {_MAX_REDIRECTS} redirects"
@@ -175,14 +177,13 @@ class Fetcher:
 
     def text(self, url: str) -> str:
         response = self._get(url)
-        # Without a charset, requests decodes text as ISO-8859-1, which damages UTF-8 pages.
-        if "charset" not in response.headers.get("Content-Type", "").lower():
-            response.encoding = "utf-8"
+        charset = _charset(response.headers.get("Content-Type", "")) or "utf-8"
         try:
-            return response.text
-        except ValueError:
+            text = response.content.decode(charset, "replace")
+        except (LookupError, ValueError):
             # Some charsets that Python knows, such as idna, cannot decode a page.
-            return response.content.decode("utf-8", "replace")
+            text = response.content.decode("utf-8", "replace")
+        return _LONE_SURROGATE.sub("\ufffd", text)
 
     def content(self, url: str) -> bytes:
         return self._get(url).content
@@ -385,6 +386,15 @@ def _classify(response: requests.Response, url: str) -> FetchError | Retry | Non
     final = url if target is None else target.url
     head = response.content[:1024].decode("utf-8", "replace")
     return classify(response.status_code, response.headers, url, final, head)
+
+
+def _charset(content_type: str) -> str | None:
+    # requests gives a text type with no charset parameter the charset ISO-8859-1.
+    parameters = content_type.partition(";")[2]
+    neutral = CaseInsensitiveDict(
+        {"Content-Type": f"application/octet-stream;{parameters}"}
+    )
+    return requests.utils.get_encoding_from_headers(neutral)
 
 
 def _robots_file(content: bytes) -> tuple[RobotFileParser, int]:

@@ -2068,3 +2068,104 @@ def test_the_tool_does_not_use_a_connection_again_after_an_interim_answer(
         "/robots.txt",
         "/page",
     ]
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "text/html; charset",
+        "text/html; charset:utf-8",
+        "text/html; xcharset=utf-8",
+        "text/html; name=charset",
+        "text/charset-test",
+        "text/html; charset*=utf-8''",
+        "text/html; charset=",
+    ],
+)
+def test_a_content_type_with_no_charset_parameter_gives_the_page_as_utf_8(
+    serve, content_type
+):
+    page = Reply(body="Café 第一章".encode(), headers={"Content-Type": content_type})
+    server = serve(page)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/page") == "Café 第一章"
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        'text/html; charset="windows-1251"',
+        "text/html; charset='windows-1251'",
+        "text/html; CHARSET=WINDOWS-1251",
+        "text/html;charset=windows-1251",
+        "text/html ; charset = windows-1251",
+        "text/html; a=b; charset=windows-1251",
+        "text/html; charset=utf-8; charset=windows-1251",
+    ],
+)
+def test_a_charset_parameter_in_each_spelling_of_the_client_is_used(
+    serve, content_type
+):
+    page = Reply(
+        body="Привет".encode("windows-1251"), headers={"Content-Type": content_type}
+    )
+    server = serve(page)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/page") == "Привет"
+
+
+USABLE_CHARSETS = {"utf-8", "windows-1251", "gbk", "big5"}
+MIXED_BODY = "Привет 中文".encode("gbk") + "é".encode()
+
+
+def a_content_type(rng: random.Random) -> str:
+    parameters = [
+        rng.choice(["charset", "Charset", "CHARSET", "xcharset", "charset*", "name"])
+        + rng.choice(["=", " = ", ":", ""])
+        + rng.choice(
+            ["utf-8", "windows-1251", '"gbk"', "'big5'", "undefined", "charset", ""]
+        )
+        for _ in range(rng.randint(1, 3))
+    ]
+    kind = rng.choice(["text/html", "text/plain", "application/xhtml+xml"])
+    return kind + "".join(rng.choice([";", "; "]) + part for part in parameters)
+
+
+def test_the_tool_and_the_client_read_the_same_charset_parameter():
+    rng = random.Random(7)
+    pages = []
+    for _ in range(2000):
+        page = answer(body=MIXED_BODY)
+        page.headers["Content-Type"] = a_content_type(rng)
+        page.encoding = requests.utils.get_encoding_from_headers(page.headers)
+        pages.append(page)
+    fetcher, _ = replaced(answer(404), *pages, delay=0)
+
+    for page in pages:
+        parameters = page.headers["Content-Type"].partition(";")[2]
+        neutral = {"content-type": "application/octet-stream;" + parameters}
+        name = requests.utils.get_encoding_from_headers(neutral)
+        charset = name if name in USABLE_CHARSETS else "utf-8"
+
+        assert fetcher.text("http://novel.test/page") == MIXED_BODY.decode(
+            charset, "replace"
+        ), page.headers["Content-Type"]
+
+
+@pytest.mark.parametrize(
+    ("charset", "body", "text"),
+    [
+        ("unicode_escape", b"a\\ud800b", "a�b"),
+        ("raw_unicode_escape", b"a\\ud800b", "a�b"),
+        ("utf-7", b"a+2AA-b", "a�b"),
+        ("utf-8", "a😀b".encode(), "a😀b"),
+    ],
+)
+def test_the_text_of_a_page_has_no_lone_surrogate(serve, charset, body, text):
+    page = Reply(body=body, headers={"Content-Type": f"text/html; charset={charset}"})
+    server = serve(page)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/page") == text
