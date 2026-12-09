@@ -6,6 +6,7 @@ from functools import partial
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Comment, Tag
+from bs4.filter import SoupStrainer
 
 from lightnovel_get.fetch import Fetcher
 from lightnovel_get.model import ChapterRef, Novel, Paged
@@ -15,6 +16,7 @@ PAGE_SIZE = 50
 
 _REMOVED_TAGS = ("script", "style", "ins", "iframe", "noscript", "img")
 _SITE_NOTICE = "report chapter"
+_CONTENT = SoupStrainer("div", id="chapter-content")
 _APOSTROPHES = re.compile("['\u2019]")
 _NOT_SLUG = re.compile(r"[^a-z0-9]+")
 
@@ -81,7 +83,7 @@ class NovelfullSource:
         return extract_chapter(self._fetcher.text(ref.url), ref.url)
 
     def clean(self, raw: str, url: str) -> str:
-        content = BeautifulSoup(raw, "lxml").select_one("div#chapter-content")
+        content = _content(raw)
         if content is None:
             raise ParseError(url, "the chapter content was not found")
         for comment in content.find_all(string=lambda text: isinstance(text, Comment)):
@@ -139,10 +141,16 @@ def parse_chapter_links(html: str, url: str) -> tuple[ChapterRef, ...]:
 
 
 def extract_chapter(html: str, url: str) -> str:
-    content = BeautifulSoup(html, "lxml").select_one("div#chapter-content")
+    content = _content(html)
     if content is None:
         raise ParseError(url, "the chapter content was not found")
     return str(content)
+
+
+def _content(html: str) -> Tag | None:
+    return BeautifulSoup(html, "lxml", parse_only=_CONTENT).find(
+        "div", id="chapter-content"
+    )
 
 
 def _is_ad(div: Tag) -> bool:

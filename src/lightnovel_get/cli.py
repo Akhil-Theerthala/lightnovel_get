@@ -394,11 +394,13 @@ def _refs(
     if isinstance(toc, Listed):
         toc = Paged(len(toc.refs), 1, toc.refs, toc.refs, lambda page: ())
     pages = {1: toc.first_page, toc.page_count: toc.last_page}
+    placed = place(pages, toc.page_size)
     for number in numbers:
         page = page_of(number, toc.page_size)
         if page not in pages:
             pages[page] = toc.read_page(page)
-        ref = place(pages, toc.page_size).get(number)
+            placed = place(pages, toc.page_size)
+        ref = placed.get(number)
         if ref is None:
             raise ParseError(novel.url, f"chapter {number} is not in the chapter list")
         yield number, ref
