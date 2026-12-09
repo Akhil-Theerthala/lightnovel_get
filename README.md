@@ -151,9 +151,10 @@ The tests use invented pages and a server on `127.0.0.1`. They send no request t
 
 | Module | Job |
 |---|---|
-| `src/lightnovel_get/model.py` | The `Novel`, `ChapterRef`, `Chapter`, and `ChapterSelection` types |
+| `src/lightnovel_get/model.py` | The `Novel`, `ChapterRef`, `Listed`, `Paged`, `Cover`, and `ChapterSelection` types |
 | `src/lightnovel_get/fetch.py` | The HTTP client with the delay, the retries, and the bot check error |
 | `src/lightnovel_get/sources/` | One module for each site, and the `Source` protocol |
+| `src/lightnovel_get/toc.py` | The position of each chapter in a chapter list of pages |
 | `src/lightnovel_get/epub.py` | The EPUB writer |
 | `src/lightnovel_get/cli.py` | The arguments, the questions, and the progress bar |
 
