@@ -81,7 +81,7 @@ To continue with the remaining chapters, run this command:
 lightnovel-get https://novelfull.com/martial-world.html --chapters '37-40, 60, 100-2276'
 ```
 
-For a page or a cover, the tool tries a timeout, a failed connection, HTTP 429, and HTTP 5xx three more times. Before each new try, it waits 1, 2, and then 4 seconds. An HTTP 429 or 503 answer can ask for a different wait in its `Retry-After` header. The tool reads that value as a whole number of seconds, or as an HTTP date when the answer also has a `Date` header. For each other value, the tool uses its own waits. When the site asks for a wait, the tool waits that time and shows the wait:
+For a page or a cover, the tool tries a timeout, a failed connection, HTTP 429, and HTTP 5xx three more times. Before each new try, it waits 1, 2, and then 4 seconds. An HTTP 429 or 503 answer can ask for a different wait in its `Retry-After` header. The tool reads that value as a whole number of seconds, or as one HTTP date in the form `Wed, 21 Oct 2015 07:28:00 GMT` when the `Date` header of the answer is one date in that form too. For each other value, the tool uses its own waits. When the site asks for a wait of more than 0 seconds, the tool waits that time and shows the wait:
 
 ```text
 novelfull.com asks for a wait of 30 seconds.
