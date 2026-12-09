@@ -1057,6 +1057,36 @@ def test_a_failed_cover_at_a_new_address_keeps_the_stored_cover(store):
     )
 
 
+@pytest.mark.parametrize(
+    ("data", "media_type", "file_name"),
+    [
+        (b"\xff\xd8\xff\xe0 lantern", "image/jpeg", "cover.jpg"),
+        (b"\x89PNG\r\n\x1a\n lantern", "image/png", "cover.png"),
+        (b"GIF89a lantern", "image/gif", "cover.gif"),
+        (b"RIFF\x10\x00\x00\x00WEBPVP8 lantern", "image/webp", "cover.webp"),
+    ],
+    ids=["jpeg", "png", "gif", "webp"],
+)
+def test_a_cover_of_each_media_type_comes_back_with_its_type(
+    store, home, data, media_type, file_name
+):
+    record = store.save_novel(a_novel(), 3, NOW)
+
+    store.save_cover(record.id, COVER_A, Cover(data, media_type))
+
+    cover = store.cover(record.id)
+    assert cover is not None
+    assert (cover.data, cover.media_type, cover.file_name) == (
+        data,
+        media_type,
+        file_name,
+    )
+    with connect(home) as db:
+        assert db.execute("SELECT cover, cover_media_type FROM novel").fetchall() == [
+            (data, media_type)
+        ]
+
+
 def test_set_book_remembers_the_path_and_the_selection(store, tmp_path):
     record = store.save_novel(a_novel(), 3, NOW)
     path = tmp_path / "books" / "The Lantern Archivist.epub"
