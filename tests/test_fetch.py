@@ -2968,7 +2968,7 @@ def test_each_character_of_a_redirect_target_with_a_user_name_that_is_not_printa
     [{}, {"Date": D0}, {"Date": "x"}, {"Date": f" {D0} "}],
     ids=["no-date-header", "a-date", "not-a-date", "a-date-with-a-space-at-each-end"],
 )
-def test_white_space_counts_only_at_the_two_ends_of_a_number(date):
+def test_only_white_space_at_the_two_ends_of_a_number_does_not_count(date):
     rows = [
         (" 7 ", 7.0),
         ("  7", 7.0),
@@ -3005,7 +3005,7 @@ def test_white_space_counts_only_at_the_two_ends_of_a_number(date):
         ),
     ],
 )
-def test_white_space_counts_only_at_the_two_ends_of_the_date_header(date, wait):
+def test_only_white_space_at_the_two_ends_of_the_date_header_does_not_count(date, wait):
     headers = {"Retry-After": D60, "Date": date}
 
     assert classify(503, headers, PAGE, PAGE, "") == Retry(wait)
