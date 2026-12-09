@@ -134,7 +134,7 @@ class Store:
                 version = self._value("PRAGMA user_version")
                 if version > VERSION:
                     raise self._unusable("A later version of lightnovel-get made it.")
-                if version == 0 and self._value("SELECT count(*) FROM sqlite_schema"):
+                if version == 0 and self._value("SELECT count(*) FROM sqlite_master"):
                     raise self._unusable("It is not a lightnovel-get library.")
                 if version == 0:
                     for statement in _SCHEMA:
