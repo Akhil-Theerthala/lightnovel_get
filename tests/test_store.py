@@ -343,21 +343,23 @@ def test_bodies_gives_each_done_chapter_in_seq_order(store):
 
 
 def test_a_write_during_a_read_of_the_bodies_does_not_fail(store, home):
-    record = saved(store, 120)
+    record = saved(store, 121)
     for n in range(1, 121):
         store.save_body(record.id, key(n), body(n), NOW)
     bodies = store.bodies(record.id)
     assert next(bodies) == (key(1), body(1))
     other = Store.open(home)
     try:
-        other.save_failure(record.id, key(1), "a second process")
+        other.mark_written(record.id, "fingerprint-2")
     finally:
         other.close()
 
-    store.save_failure(record.id, key(1), "the first process")
+    store.save_failure(record.id, key(121), "the first process")
     store.save_body(record.id, key(2), body(2, 3), NOW)
 
     assert len(list(bodies)) == 119
+    assert store.chapters(record.id)[120].state is State.FAILED
+    assert store.novels()[0].book_fingerprint == "fingerprint-2"
 
 
 def test_a_done_row_with_no_text_is_refused_by_the_schema(store, home):
