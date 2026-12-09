@@ -1436,6 +1436,59 @@ def test_save_body_sets_each_column_of_the_row_in_its_first_commit(home):
     assert row[10] == "2026-12-02T18:05:07+00:00"
 
 
+class InterruptBeforeCommit(sqlite3.Connection):
+    interrupts = 1
+
+    def execute(self, sql, *args):
+        if sql == "COMMIT" and self.interrupts:
+            self.interrupts -= 1
+            raise KeyboardInterrupt
+        return super().execute(sql, *args)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda store, novel_id: store.save_body(novel_id, key(2), body(2), LATER),
+        lambda store, novel_id: store.sync_toc(
+            novel_id, numbered(3, 9, 1, 2), complete=True
+        ),
+    ],
+    ids=["save_body", "sync_toc"],
+)
+def test_an_interrupt_before_the_commit_leaves_no_part_of_the_write(home, call):
+    opened = Store.open(home)
+    record = saved(opened)
+    opened.save_body(record.id, key(1), body(1), NOW)
+    opened.close()
+    before = chapter_rows(home, record.id)
+    path = home / "library.sqlite3"
+    db = sqlite3.connect(path, autocommit=True, factory=InterruptBeforeCommit)
+    interrupted = Store(path, db)
+    try:
+        expected = interrupted.chapters(record.id)
+        assert [(c.key, c.position, c.state) for c in expected] == [
+            (key(1), 1, State.DONE),
+            (key(2), 2, State.PENDING),
+            (key(3), 3, State.PENDING),
+        ]
+
+        with pytest.raises(KeyboardInterrupt):
+            call(interrupted, record.id)
+
+        assert interrupted.chapters(record.id) == expected
+        assert read_bodies(interrupted, record.id) == [(key(1), body(1))]
+        interrupted.save_body(record.id, key(3), body(3), LATER)
+    finally:
+        db.close()
+
+    after = chapter_rows(home, record.id)
+    assert len(after) == 3
+    assert after[:2] == before[:2]
+    assert after[2][:6] == (key(3), 3, 3, "Chapter 3", ref(3).url, "done")
+    assert zlib.decompress(after[2][6]).decode() == body(3)
+
+
 @pytest.mark.parametrize("complete", [True, False])
 @pytest.mark.parametrize(
     "placed",
