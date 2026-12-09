@@ -7,6 +7,7 @@ import sys
 import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import NoReturn
 from urllib.parse import urlsplit
 
 from rich.console import Console
@@ -198,8 +199,13 @@ def _run(
     return exit_code
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        super().error(_printable(message))
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog=PROG,
         usage="%(prog)s [NOVEL] [-c SPEC] [-o PATH] [--source NAME] [--delay SECONDS] [--version]",
         description="Download a web novel and write it as an EPUB file.",

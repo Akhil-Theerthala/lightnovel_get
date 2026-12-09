@@ -1135,6 +1135,55 @@ def test_a_typed_address_with_a_character_that_is_not_printable_shows_a_replacem
     )
 
 
+USAGE_LINE = (
+    "usage: lightnovel-get [NOVEL] [-c SPEC] [-o PATH] [--source NAME] "
+    "[--delay SECONDS] [--version]\n"
+)
+
+
+def argument_error(capsysbinary, monkeypatch, *argv: str) -> bytes:
+    monkeypatch.setenv("COLUMNS", "200")
+    source = FakeSource()
+    with pytest.raises(SystemExit) as exit:
+        run(source, *argv)
+    assert exit.value.code == 2
+    assert source.novel_requests == []
+    output = capsysbinary.readouterr()
+    assert output.out == b""
+    return output.err
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (
+            ["x", "--delay", ESC + "ZA" + BEL + "ZB"],
+            f"argument --delay: '{REPLACEMENT}ZA{REPLACEMENT}ZB' is not a number",
+        ),
+        (["x", "--bad" + ESC + "ZC"], f"unrecognized arguments: --bad{REPLACEMENT}ZC"),
+        (["x", "--bad\nZD"], f"unrecognized arguments: --bad{REPLACEMENT}ZD"),
+    ],
+)
+def test_an_argument_error_shows_a_replacement_for_a_character_that_is_not_printable(
+    capsysbinary, monkeypatch, argv, message
+):
+    err = argument_error(capsysbinary, monkeypatch, *argv)
+
+    assert err == f"{USAGE_LINE}lightnovel-get: error: {message}\n".encode()
+
+
+def test_an_argument_error_with_printable_text_has_the_usage_line_and_the_message(
+    capsysbinary, monkeypatch
+):
+    err = argument_error(capsysbinary, monkeypatch, "x", "--delay", "abc")
+
+    assert err == (
+        b"usage: lightnovel-get [NOVEL] [-c SPEC] [-o PATH] [--source NAME] "
+        b"[--delay SECONDS] [--version]\n"
+        b"lightnovel-get: error: argument --delay: 'abc' is not a number\n"
+    )
+
+
 SPACES_AND_JOINERS = "\u00a0\u3000\u2009\u200c" + "\U0001f469\u200d\U0001f4bb"
 
 
