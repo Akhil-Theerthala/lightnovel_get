@@ -2777,9 +2777,9 @@ REDIRECTS = pytest.mark.parametrize(
 
 
 def result_of_a_redirect_to(
-    target: str, redirected: str
+    location: str, redirected: str, status: int = 302
 ) -> tuple[type[FetchError], str, list[str]]:
-    redirect = answer(302, location=target.encode().decode("latin-1"))
+    redirect = answer(status, location=location.encode().decode("latin-1"))
     first = (answer(404), redirect) if redirected == "page" else (redirect,)
     fetcher, session = replaced(*first, answer(body=b"late"), delay=0)
 
@@ -2925,16 +2925,9 @@ def test_a_character_that_is_not_printable_in_a_redirect_target_of_each_other_fo
     for character in NOT_PRINTABLE:
         target = form.format(character)
         reason = f"{prefix}the site sent a redirect to {printable(target)}, and {cause}"
-        redirect = answer(
-            status, location=location.format(character).encode().decode("latin-1")
-        )
-        first = (answer(404), redirect) if redirected == "page" else (redirect,)
-        fetcher, session = replaced(*first, answer(body=b"late"), delay=0)
 
-        with pytest.raises(FetchError) as raised:
-            fetcher.text("http://novel.test/page")
+        got = result_of_a_redirect_to(location.format(character), redirected, status)
 
-        got = (type(raised.value), raised.value.reason, session.urls)
         if got != (stop, reason, urls):
             wrong.append((f"U+{ord(character):04X}", got))
     assert wrong == []
