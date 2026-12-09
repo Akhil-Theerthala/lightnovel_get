@@ -1,0 +1,1149 @@
+import hashlib
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+import zlib
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from lightnovel_get.model import (
+    Access,
+    ChapterRef,
+    ChapterSelection,
+    Cover,
+    Novel,
+    State,
+)
+from lightnovel_get.store import (
+    NovelRecord,
+    Shifted,
+    Store,
+    StoredChapter,
+    StoreError,
+    TocDiff,
+    default_home,
+)
+
+NOW = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
+LATER = datetime(2026, 12, 2, 18, 5, 7, tzinfo=UTC)
+URL = "https://novels.test/the-lantern-archivist.html"
+COVER_A = "https://novels.test/covers/lantern-a.jpg"
+COVER_B = "https://novels.test/covers/lantern-b.jpg"
+BODY = "<p>Chapter {n}: the archivist lit lantern {n} and read the old map.</p>"
+CHAPTER_COLUMNS = (
+    "key, seq, position, title, url, state, raw, sha256, attempts, last_error, "
+    "fetched_at"
+)
+
+
+def a_novel(
+    title: str = "The Lantern Archivist",
+    url: str = URL,
+    source: str = "novelfull",
+    cover_url: str | None = COVER_A,
+    authors: tuple[str, ...] = ("Mira Vell",),
+) -> Novel:
+    return Novel(
+        title=title,
+        url=url,
+        authors=authors,
+        genres=("Fantasy", "Mystery"),
+        status="Ongoing",
+        description="An archivist keeps the lanterns of a city that forgets.",
+        cover_url=cover_url,
+        source=source,
+    )
+
+
+def key(n: int) -> str:
+    return f"/lantern/{n}.html"
+
+
+def ref(n: int, access: Access = Access.FREE, title: str = "") -> ChapterRef:
+    return ChapterRef(
+        key=key(n),
+        url=f"https://novels.test{key(n)}",
+        title=title or f"Chapter {n}",
+        access=access,
+    )
+
+
+def numbered(*numbers: int, access: Access = Access.FREE) -> dict[int, ChapterRef]:
+    return {position: ref(n, access) for position, n in enumerate(numbers, start=1)}
+
+
+def body(n: int, repeat: int = 1) -> str:
+    return BODY.format(n=n) * repeat
+
+
+@pytest.fixture
+def store(home: Path) -> Iterator[Store]:
+    opened = Store.open(home)
+    yield opened
+    opened.close()
+
+
+def connect(home: Path) -> sqlite3.Connection:
+    path = home / "library.sqlite3"
+    assert path.is_file(), f"no library file at {path}"
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, autocommit=True)
+
+
+def chapter_rows(home: Path, novel_id: int) -> list[tuple[object, ...]]:
+    with connect(home) as db:
+        rows = db.execute(
+            f"SELECT {CHAPTER_COLUMNS} FROM chapter WHERE novel_id = ? ORDER BY seq",
+            (novel_id,),
+        ).fetchall()
+    db.close()
+    return rows
+
+
+def all_rows(home: Path) -> dict[str, list[tuple[object, ...]]]:
+    with connect(home) as db:
+        tables = {
+            table: db.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall()
+            for table in ("novel", "alias", "chapter")
+        }
+    db.close()
+    return tables
+
+
+def positions(home: Path, novel_id: int) -> dict[str, tuple[int, int | None, str]]:
+    return {
+        str(row[0]): (int(str(row[1])), row[2], str(row[5]))
+        for row in chapter_rows(home, novel_id)
+    }
+
+
+def saved(store: Store, count: int = 3) -> NovelRecord:
+    record = store.save_novel(a_novel(), count, NOW)
+    store.sync_toc(record.id, numbered(*range(1, count + 1)), complete=True)
+    return record
+
+
+def test_open_makes_the_home_and_a_library_of_version_1_in_wal_mode(home):
+    assert not home.exists()
+
+    store = Store.open(home)
+    try:
+        values = [
+            store._db.execute(f"PRAGMA {name}").fetchall()[0][0]
+            for name in ("synchronous", "foreign_keys", "busy_timeout")
+        ]
+    finally:
+        store.close()
+
+    assert values == [2, 1, 5000]
+    with connect(home) as db:
+        assert db.execute("PRAGMA user_version").fetchall() == [(1,)]
+        assert db.execute("PRAGMA journal_mode").fetchall() == [("wal",)]
+    db.close()
+
+
+def test_the_tables_have_the_columns_of_the_plan(store, home):
+    with connect(home) as db:
+        columns = {
+            table: [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
+            for table in ("novel", "alias", "chapter")
+        }
+    db.close()
+
+    assert columns == {
+        "novel": [
+            "id",
+            "source",
+            "url",
+            "title",
+            "info",
+            "total",
+            "cover_url",
+            "cover",
+            "cover_media_type",
+            "book_path",
+            "book_selection",
+            "book_fingerprint",
+            "checked_at",
+        ],
+        "alias": ["text", "novel_id"],
+        "chapter": [
+            "novel_id",
+            "key",
+            "seq",
+            "position",
+            "title",
+            "url",
+            "state",
+            "raw",
+            "sha256",
+            "attempts",
+            "last_error",
+            "fetched_at",
+        ],
+    }
+
+
+def test_a_second_open_keeps_the_stored_novel(home):
+    store = Store.open(home)
+    record = saved(store)
+    store.save_body(record.id, key(1), body(1), NOW)
+    store.close()
+
+    again = Store.open(home)
+    try:
+        assert again.novels() == [record]
+        assert list(again.bodies(record.id)) == [(key(1), body(1))]
+    finally:
+        again.close()
+
+
+@pytest.mark.parametrize(
+    ("platform", "variables", "expected"),
+    [
+        ("darwin", {"LIGHTNOVEL_GET_HOME": "own"}, "own"),
+        ("linux", {"LIGHTNOVEL_GET_HOME": "own", "XDG_DATA_HOME": "data"}, "own"),
+        (
+            "darwin",
+            {"XDG_DATA_HOME": "data"},
+            "user/Library/Application Support/lightnovel-get",
+        ),
+        ("linux", {"XDG_DATA_HOME": "data"}, "data/lightnovel-get"),
+        ("linux", {}, "user/.local/share/lightnovel-get"),
+        ("linux", {"XDG_DATA_HOME": ""}, "user/.local/share/lightnovel-get"),
+    ],
+)
+def test_default_home_follows_the_variables_and_the_platform(
+    tmp_path, monkeypatch, platform, variables, expected
+):
+    monkeypatch.delenv("LIGHTNOVEL_GET_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    monkeypatch.setattr(sys, "platform", platform)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, str(tmp_path / value) if value else "")
+
+    assert default_home() == tmp_path / expected
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_save_novel_gives_the_record_and_novels_lists_it(store):
+    record = store.save_novel(a_novel(), 120, NOW)
+
+    assert record == NovelRecord(
+        id=record.id,
+        novel=a_novel(cover_url=None),
+        total=120,
+        book_path=None,
+        book_selection=None,
+        book_fingerprint=None,
+        checked_at=NOW,
+    )
+    assert store.novels() == [record]
+    assert store.novel_at(URL) == record
+    assert store.novel_at("https://novels.test/other.html") is None
+
+
+def test_save_novel_again_changes_the_total_the_time_and_the_details(store, home):
+    first = store.save_novel(a_novel(), 120, NOW)
+
+    second = store.save_novel(a_novel(authors=("Mira Vell", "Oren Tal")), 130, LATER)
+
+    assert second.id == first.id
+    assert second.total == 130
+    assert second.checked_at == LATER
+    assert second.novel.authors == ("Mira Vell", "Oren Tal")
+    with connect(home) as db:
+        assert db.execute(
+            "SELECT count(*), total, checked_at FROM novel"
+        ).fetchall() == [(1, 130, "2026-12-02T18:05:07+00:00")]
+    db.close()
+
+
+def test_a_time_is_stored_in_utc_and_read_back_as_the_same_instant(store, home):
+    india = timezone(timedelta(hours=5, minutes=30))
+    local = datetime(2026, 12, 1, 15, 0, tzinfo=india)
+
+    record = store.save_novel(a_novel(), 3, local)
+    store.sync_toc(record.id, numbered(1), complete=True)
+    store.save_body(record.id, key(1), body(1), local)
+
+    assert record.checked_at == local
+    assert record.checked_at is not None and record.checked_at.utcoffset() == timedelta(
+        0
+    )
+    with connect(home) as db:
+        assert db.execute("SELECT checked_at FROM novel").fetchall() == [
+            ("2026-12-01T09:30:00+00:00",)
+        ]
+        assert db.execute("SELECT fetched_at FROM chapter").fetchall() == [
+            ("2026-12-01T09:30:00+00:00",)
+        ]
+    db.close()
+
+
+@pytest.mark.parametrize("call", ["save_novel", "save_body"])
+def test_a_time_with_no_zone_is_refused_and_nothing_changes(store, home, call):
+    record = saved(store)
+    before = all_rows(home)
+    naive = datetime(2026, 12, 1, 9, 30)
+
+    with pytest.raises(ValueError, match="time zone"):
+        if call == "save_novel":
+            store.save_novel(a_novel(), 9, naive)
+        else:
+            store.save_body(record.id, key(1), body(1), naive)
+
+    assert all_rows(home) == before
+
+
+def test_save_body_sets_state_and_text_in_one_transaction(store, home):
+    record = saved(store)
+    text = "<p>The archivist’s lantern — “Chapter 2”.</p>" * 40
+
+    store.save_body(record.id, key(2), text, NOW)
+
+    rows = chapter_rows(home, record.id)
+    assert [row[5] for row in rows] == ["pending", "done", "pending"]
+    assert [row[6] for row in rows][0::2] == [None, None]
+    done = rows[1]
+    assert zlib.decompress(done[6]).decode() == text
+    assert len(done[6]) < len(text.encode())
+    assert done[7] == hashlib.sha256(text.encode()).hexdigest()
+    assert done[10] == "2026-12-01T09:30:00+00:00"
+    assert list(store.bodies(record.id)) == [(key(2), text)]
+
+
+def test_save_body_again_replaces_the_text(store, home):
+    record = saved(store)
+    store.save_body(record.id, key(1), body(1), NOW)
+
+    store.save_body(record.id, key(1), body(1, 2), LATER)
+
+    assert list(store.bodies(record.id)) == [(key(1), body(1, 2))]
+    assert chapter_rows(home, record.id)[0][10] == "2026-12-02T18:05:07+00:00"
+
+
+def test_bodies_gives_each_done_chapter_in_seq_order(store):
+    record = saved(store, 130)
+    for n in (120, 3, 57, 1, 130):
+        store.save_body(record.id, key(n), body(n), NOW)
+    store.sync_toc(record.id, numbered(130, *range(1, 130)), complete=True)
+
+    assert list(store.bodies(record.id)) == [
+        (key(n), body(n)) for n in (1, 3, 57, 120, 130)
+    ]
+
+
+def test_a_write_during_a_read_of_the_bodies_does_not_fail(store, home):
+    record = saved(store, 120)
+    for n in range(1, 121):
+        store.save_body(record.id, key(n), body(n), NOW)
+    bodies = store.bodies(record.id)
+    assert next(bodies) == (key(1), body(1))
+    other = Store.open(home)
+    try:
+        other.save_failure(record.id, key(1), "a second process")
+    finally:
+        other.close()
+
+    store.save_failure(record.id, key(1), "the first process")
+    store.save_body(record.id, key(2), body(2, 3), NOW)
+
+    assert len(list(bodies)) == 119
+
+
+def test_a_done_row_with_no_text_is_refused_by_the_schema(store, home):
+    record = saved(store)
+    store.save_body(record.id, key(1), body(1), NOW)
+    before = chapter_rows(home, record.id)
+    db = sqlite3.connect(home / "library.sqlite3", autocommit=True)
+
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+        db.execute("UPDATE chapter SET state = 'done' WHERE key = ?", (key(2),))
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+        db.execute("UPDATE chapter SET raw = x'00' WHERE key = ?", (key(3),))
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+        db.execute("UPDATE chapter SET state = 'pending' WHERE key = ?", (key(1),))
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+        db.execute("UPDATE chapter SET state = 'lost' WHERE key = ?", (key(2),))
+    db.close()
+
+    assert chapter_rows(home, record.id) == before
+
+
+def test_sync_toc_complete_gives_new_keys_the_next_seq_and_the_state_of_the_list(
+    store, home
+):
+    record = store.save_novel(a_novel(), 4, NOW)
+
+    diff = store.sync_toc(
+        record.id,
+        {1: ref(1), 2: ref(2, Access.LOCKED), 3: ref(3), 4: ref(4, Access.LOCKED)},
+        complete=True,
+    )
+
+    assert diff == TocDiff(added=(1, 2, 3, 4), inserted=(), unlocked=(), gone=0)
+    assert store.chapters(record.id) == [
+        StoredChapter(key(1), ref(1).url, "Chapter 1", 1, 1, State.PENDING, 0, None),
+        StoredChapter(key(2), ref(2).url, "Chapter 2", 2, 2, State.LOCKED, 0, None),
+        StoredChapter(key(3), ref(3).url, "Chapter 3", 3, 3, State.PENDING, 0, None),
+        StoredChapter(key(4), ref(4).url, "Chapter 4", 4, 4, State.LOCKED, 0, None),
+    ]
+    assert store.snapshot(record.id) == {1: key(1), 2: key(2), 3: key(3), 4: key(4)}
+
+
+def test_sync_toc_complete_keeps_seq_and_moves_positions_after_an_insert(store, home):
+    record = store.save_novel(a_novel(), 120, NOW)
+    store.sync_toc(record.id, numbered(*range(1, 121)), complete=True)
+
+    diff = store.sync_toc(
+        record.id, numbered(*range(1, 40), 500, *range(40, 121)), complete=True
+    )
+
+    assert diff == TocDiff(added=(40,), inserted=(40,), unlocked=(), gone=0)
+    rows = positions(home, record.id)
+    assert {k: rows[key(k)][:2] for k in (1, 39, 40, 41, 120)} == {
+        1: (1, 1),
+        39: (39, 39),
+        40: (40, 41),
+        41: (41, 42),
+        120: (120, 121),
+    }
+    assert rows[key(500)] == (121, 40, "pending")
+    assert all(rows[key(n)][0] == n for n in range(1, 121))
+
+
+def test_sync_toc_complete_with_new_keys_at_the_end_inserts_none(store):
+    record = saved(store, 3)
+
+    diff = store.sync_toc(record.id, numbered(1, 2, 3, 4, 5), complete=True)
+
+    assert diff == TocDiff(added=(4, 5), inserted=(), unlocked=(), gone=0)
+
+
+def test_sync_toc_complete_writes_the_new_title_and_address_of_a_stored_key(
+    store, home
+):
+    record = saved(store, 2)
+    moved = ChapterRef(key(2), "https://novels.test/new/2.html", "Chapter 2: The Map")
+
+    store.sync_toc(record.id, {1: ref(1), 2: moved}, complete=True)
+
+    assert chapter_rows(home, record.id)[1][3:5] == (
+        "Chapter 2: The Map",
+        "https://novels.test/new/2.html",
+    )
+
+
+def test_a_locked_chapter_becomes_pending_when_the_list_says_free(store, home):
+    record = store.save_novel(a_novel(), 180, NOW)
+    locked = set(range(110, 181))
+    store.sync_toc(
+        record.id,
+        {
+            n: ref(n, Access.LOCKED if n in locked else Access.FREE)
+            for n in range(1, 181)
+        },
+        complete=True,
+    )
+    freed = set(range(110, 120))
+
+    diff = store.sync_toc(
+        record.id,
+        {
+            n: ref(n, Access.LOCKED if n in locked - freed else Access.FREE)
+            for n in range(1, 181)
+        },
+        complete=True,
+    )
+
+    assert diff == TocDiff(
+        added=(), inserted=(), unlocked=tuple(range(110, 120)), gone=0
+    )
+    states = {k: state for k, (_, _, state) in positions(home, record.id).items()}
+    assert sorted(k for k, state in states.items() if state == "locked") == sorted(
+        key(n) for n in locked - freed
+    )
+    assert all(states[key(n)] == "pending" for n in freed)
+
+
+def test_a_stored_key_gets_its_state_from_the_list(store, home):
+    record = saved(store, 4)
+    store.save_failure(record.id, key(1), "no text")
+    store.save_failure(record.id, key(2), "no text")
+    store.save_body(record.id, key(3), body(3), NOW)
+
+    store.sync_toc(
+        record.id,
+        {
+            1: ref(1),
+            2: ref(2, Access.LOCKED),
+            3: ref(3, Access.LOCKED),
+            4: ref(4, Access.LOCKED),
+        },
+        complete=True,
+    )
+
+    assert [row[5] for row in chapter_rows(home, record.id)] == [
+        "failed",
+        "locked",
+        "done",
+        "locked",
+    ]
+
+
+def test_a_done_chapter_stays_done_when_the_list_drops_it(store, home):
+    record = saved(store, 4)
+    store.save_body(record.id, key(2), body(2), NOW)
+
+    diff = store.sync_toc(record.id, numbered(1, 3, 4), complete=True)
+
+    assert diff == TocDiff(added=(), inserted=(), unlocked=(), gone=1)
+    rows = chapter_rows(home, record.id)
+    assert [(row[0], row[1], row[2], row[5]) for row in rows] == [
+        (key(1), 1, 1, "pending"),
+        (key(2), 2, None, "done"),
+        (key(3), 3, 2, "pending"),
+        (key(4), 4, 3, "pending"),
+    ]
+    assert list(store.bodies(record.id)) == [(key(2), body(2))]
+    assert store.snapshot(record.id) == {1: key(1), 2: key(3), 3: key(4)}
+    assert store.chapters(record.id)[1].position is None
+
+
+def test_gone_counts_each_stored_key_that_the_full_list_does_not_have(store):
+    record = saved(store, 5)
+    store.sync_toc(record.id, numbered(1, 2, 3), complete=True)
+
+    diff = store.sync_toc(record.id, numbered(1, 2), complete=True)
+
+    assert diff.gone == 3
+
+
+def test_sync_toc_partial_writes_only_the_given_positions(store, home):
+    record = saved(store, 3)
+    store.save_body(record.id, key(2), body(2), NOW)
+
+    diff = store.sync_toc(
+        record.id,
+        {2: ref(2, title="Chapter 2: The Map"), 3: ref(3, Access.LOCKED), 9: ref(9)},
+        complete=False,
+    )
+
+    assert diff == TocDiff(added=(9,), inserted=(), unlocked=(), gone=0)
+    assert [row[:6] for row in chapter_rows(home, record.id)] == [
+        (key(1), 1, 1, "Chapter 1", ref(1).url, "pending"),
+        (key(2), 2, 2, "Chapter 2: The Map", ref(2).url, "done"),
+        (key(3), 3, 3, "Chapter 3", ref(3).url, "locked"),
+        (key(9), 4, 9, "Chapter 9", ref(9).url, "pending"),
+    ]
+
+
+def test_sync_toc_partial_marks_a_new_key_before_a_stored_chapter_as_inserted(store):
+    record = store.save_novel(a_novel(), 5, NOW)
+    store.sync_toc(record.id, {1: ref(1), 5: ref(5)}, complete=False)
+
+    diff = store.sync_toc(
+        record.id, {3: ref(3, Access.LOCKED), 4: ref(4)}, complete=False
+    )
+
+    assert diff == TocDiff(added=(3, 4), inserted=(3, 4), unlocked=(), gone=0)
+
+
+def test_sync_toc_partial_gives_the_unlocked_positions(store):
+    record = store.save_novel(a_novel(), 3, NOW)
+    store.sync_toc(record.id, numbered(1, 2, 3, access=Access.LOCKED), complete=True)
+
+    diff = store.sync_toc(record.id, {2: ref(2), 3: ref(3)}, complete=False)
+
+    assert diff == TocDiff(added=(), inserted=(), unlocked=(2, 3), gone=0)
+
+
+@pytest.mark.parametrize(
+    "placed",
+    [
+        {4: ref(5), 6: ref(2)},
+        {4: ref(5), 3: ref(9)},
+        {4: ref(5), 2: ref(1)},
+    ],
+    ids=["key at another position", "position of another key", "a swap"],
+)
+def test_sync_toc_partial_raises_shifted_and_writes_nothing(store, home, placed):
+    record = saved(store, 3)
+    store.save_body(record.id, key(2), body(2), NOW)
+    before = all_rows(home)
+
+    with pytest.raises(Shifted):
+        store.sync_toc(record.id, placed, complete=False)
+
+    assert all_rows(home) == before
+
+
+def test_sync_toc_partial_raises_shifted_for_a_key_that_left_the_list(store, home):
+    record = saved(store, 3)
+    store.sync_toc(record.id, numbered(1, 3), complete=True)
+    before = all_rows(home)
+
+    with pytest.raises(Shifted):
+        store.sync_toc(record.id, {3: ref(2)}, complete=False)
+
+    assert all_rows(home) == before
+
+
+def test_sync_toc_partial_writes_a_position_above_each_stored_position(store, home):
+    record = saved(store, 3)
+
+    diff = store.sync_toc(record.id, {200: ref(200)}, complete=False)
+
+    assert diff == TocDiff(added=(200,), inserted=(), unlocked=(), gone=0)
+    assert positions(home, record.id)[key(200)] == (4, 200, "pending")
+
+
+def test_save_failure_does_not_change_a_done_row(store, home):
+    record = saved(store)
+    store.save_body(record.id, key(1), body(1), NOW)
+    before = chapter_rows(home, record.id)[0]
+
+    store.save_failure(record.id, key(1), "no text on the page")
+
+    assert chapter_rows(home, record.id)[0] == before
+
+
+def test_save_failure_counts_each_attempt_and_keeps_the_last_error(store, home):
+    record = saved(store)
+
+    store.save_failure(record.id, key(2), "no text on the page")
+    store.save_failure(record.id, key(2), "the page is gone")
+
+    row = chapter_rows(home, record.id)[1]
+    assert (row[5], row[6], row[8], row[9]) == ("failed", None, 2, "the page is gone")
+    assert store.chapters(record.id)[1] == StoredChapter(
+        key(2), ref(2).url, "Chapter 2", 2, 2, State.FAILED, 2, "the page is gone"
+    )
+
+
+def test_forget_removes_the_chapters_and_the_aliases(store, home):
+    record = saved(store, 120)
+    store.save_body(record.id, key(7), body(7), NOW)
+    store.remember(record.id, "lantern book")
+    other = store.save_novel(
+        a_novel("Dust and Brass", "https://novels.test/dust.html"), 2, NOW
+    )
+    store.sync_toc(other.id, numbered(1, 2), complete=True)
+    store.remember(other.id, "dust book")
+
+    store.forget(record.id)
+
+    with connect(home) as db:
+        assert db.execute("SELECT id FROM novel").fetchall() == [(other.id,)]
+        assert db.execute("SELECT DISTINCT novel_id FROM chapter").fetchall() == [
+            (other.id,)
+        ]
+        assert db.execute("SELECT * FROM alias").fetchall() == [("dust book", other.id)]
+    db.close()
+    assert store.novels() == [other]
+
+
+def test_forget_of_an_unknown_novel_changes_nothing(store, home):
+    saved(store)
+    before = all_rows(home)
+
+    store.forget(999)
+
+    assert all_rows(home) == before
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The Lantern Archivist",
+        "the lantern archivist",
+        "Lantern Archivist",
+        "  LANTERN   archivist ",
+        "lantern-archivist",
+        "Lantern Archivist!",
+        "A lantern archivist",
+        "an lantern, archivist?",
+    ],
+)
+def test_novel_for_matches_the_title_and_a_remembered_text(store, text):
+    record = store.save_novel(a_novel(), 3, NOW)
+    store.save_novel(a_novel("Dust and Brass", "https://novels.test/dust.html"), 2, NOW)
+    store.remember(record.id, "The Archivist's Lamp")
+
+    assert store.novel_for(text) == record
+    assert store.novel_for("archivist s lamp") == record
+    assert store.novel_for("ARCHIVIST'S LAMP.") == record
+    assert store.novel_for("lantern") is None
+    assert store.novel_for("the archivist lamp book") is None
+
+
+def test_remember_writes_the_text_in_its_plain_form(store, home):
+    record = store.save_novel(a_novel(), 3, NOW)
+
+    store.remember(record.id, "The  Lantern-Book!")
+    store.remember(record.id, "lantern book")
+
+    with connect(home) as db:
+        assert db.execute("SELECT * FROM alias").fetchall() == [
+            ("lantern book", record.id)
+        ]
+    db.close()
+
+
+def test_remember_moves_a_text_to_the_novel_of_the_last_choice(store):
+    first = store.save_novel(a_novel(), 3, NOW)
+    second = store.save_novel(
+        a_novel("Dust and Brass", "https://novels.test/dust.html"), 2, NOW
+    )
+    store.remember(first.id, "the book")
+
+    store.remember(second.id, "the book")
+
+    assert store.novel_for("book") == second
+
+
+def test_novel_for_refuses_a_text_that_matches_two_novels(store, home):
+    first = store.save_novel(a_novel(), 3, NOW)
+    store.save_novel(
+        a_novel("The Lantern Archivist", "https://other.test/lantern.html", "other"),
+        3,
+        NOW,
+    )
+    third = store.save_novel(
+        a_novel("Dust and Brass", "https://novels.test/dust.html"), 2, NOW
+    )
+    store.remember(third.id, "brass")
+    store.remember(first.id, "Dust and Brass")
+    before = all_rows(home)
+
+    with pytest.raises(StoreError, match="more than one novel"):
+        store.novel_for("lantern archivist")
+    with pytest.raises(StoreError, match="more than one novel"):
+        store.novel_for("dust and brass")
+
+    assert store.novel_for("brass") == third
+    assert all_rows(home) == before
+
+
+@pytest.mark.parametrize("text", ["", "   ", "The", "the !?", "a"])
+def test_a_text_with_no_words_matches_nothing_and_is_not_remembered(store, home, text):
+    store.save_novel(a_novel("The"), 3, NOW)
+    record = store.save_novel(a_novel(url="https://novels.test/two.html"), 3, NOW)
+
+    store.remember(record.id, text)
+
+    assert store.novel_for(text) is None
+    with connect(home) as db:
+        assert db.execute("SELECT count(*) FROM alias").fetchall() == [(0,)]
+    db.close()
+
+
+def test_a_failed_cover_is_asked_again_only_for_a_new_address(store):
+    first = store.save_novel(a_novel(cover_url=COVER_A), 3, NOW)
+    assert first.novel.cover_url is None
+
+    store.save_cover(first.id, COVER_A, None)
+    again = store.save_novel(a_novel(cover_url=COVER_A), 3, LATER)
+
+    assert again.novel.cover_url == COVER_A
+    assert store.cover(first.id) is None
+
+    moved = store.save_novel(a_novel(cover_url=COVER_B), 3, LATER)
+    assert moved.novel.cover_url == COVER_A
+
+    cover = Cover(b"\xff\xd8\xff lantern", "image/jpeg")
+    store.save_cover(first.id, COVER_B, cover)
+    assert store.cover(first.id) == cover
+    assert (
+        store.save_novel(a_novel(cover_url=COVER_B), 3, LATER).novel.cover_url
+        == COVER_B
+    )
+
+    store.save_cover(first.id, COVER_A, None)
+    assert store.cover(first.id) is None
+
+
+def test_set_book_remembers_the_path_and_the_selection(store, tmp_path):
+    record = store.save_novel(a_novel(), 3, NOW)
+    path = tmp_path / "books" / "The Lantern Archivist.epub"
+
+    store.set_book(record.id, path, ChapterSelection.parse("1-50, 60, 100-"))
+    store.mark_written(record.id, "fingerprint-1")
+
+    stored = store.novel_at(URL)
+    assert stored is not None
+    assert stored.book_path == path
+    assert stored.book_selection == ChapterSelection.parse("1-50, 60, 100-")
+    assert stored.book_fingerprint == "fingerprint-1"
+
+
+@pytest.mark.parametrize(
+    ("path", "selection", "fingerprint"),
+    [
+        ("a.epub", "all", "fingerprint-1"),
+        ("b.epub", "all", None),
+        ("a.epub", "10-", None),
+    ],
+)
+def test_set_book_keeps_the_fingerprint_only_for_the_same_book(
+    store, tmp_path, path, selection, fingerprint
+):
+    record = store.save_novel(a_novel(), 3, NOW)
+    store.set_book(record.id, tmp_path / "a.epub", ChapterSelection.parse("all"))
+    store.mark_written(record.id, "fingerprint-1")
+
+    store.set_book(record.id, tmp_path / path, ChapterSelection.parse(selection))
+
+    stored = store.novel_at(URL)
+    assert stored is not None
+    assert stored.book_path == tmp_path / path
+    assert stored.book_selection == ChapterSelection.parse(selection)
+    assert stored.book_fingerprint == fingerprint
+
+
+def test_mark_written_before_set_book_is_cleared_by_set_book(store, tmp_path):
+    record = store.save_novel(a_novel(), 3, NOW)
+
+    store.mark_written(record.id, "fingerprint-1")
+    assert store.novels()[0].book_fingerprint == "fingerprint-1"
+    store.set_book(record.id, tmp_path / "a.epub", ChapterSelection.parse("all"))
+
+    assert store.novels()[0].book_fingerprint is None
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda store, novel_id: store.save_body(novel_id, "/nowhere", "<p>x</p>", NOW),
+        lambda store, novel_id: store.save_body(999, key(1), "<p>x</p>", NOW),
+        lambda store, novel_id: store.save_failure(novel_id, "/nowhere", "gone"),
+        lambda store, novel_id: store.save_failure(999, key(1), "gone"),
+        lambda store, novel_id: store.save_cover(999, COVER_A, None),
+        lambda store, novel_id: store.set_book(
+            999, Path("a.epub"), ChapterSelection.parse("all")
+        ),
+        lambda store, novel_id: store.mark_written(999, "fingerprint-1"),
+        lambda store, novel_id: store.remember(999, "lantern book"),
+        lambda store, novel_id: store.sync_toc(999, numbered(1), complete=True),
+    ],
+    ids=[
+        "save_body key",
+        "save_body novel",
+        "save_failure key",
+        "save_failure novel",
+        "save_cover",
+        "set_book",
+        "mark_written",
+        "remember",
+        "sync_toc",
+    ],
+)
+def test_a_novel_or_a_key_that_the_store_does_not_have_is_refused(store, home, call):
+    record = saved(store)
+    before = all_rows(home)
+
+    with pytest.raises(StoreError):
+        call(store, record.id)
+
+    assert all_rows(home) == before
+
+
+@pytest.mark.parametrize(
+    ("title", "source"),
+    [("The Lantern Keeper", "novelfull"), ("The Lantern Archivist", "other")],
+)
+def test_save_novel_refuses_a_stored_address_with_a_new_title_or_source(
+    store, home, title, source
+):
+    record = saved(store)
+    before = all_rows(home)
+
+    with pytest.raises(StoreError, match="title"):
+        store.save_novel(a_novel(title=title, source=source), 9, LATER)
+
+    assert all_rows(home) == before
+    assert store.novel_at(URL) == record
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "UPDATE chapter SET raw = x'00010203' WHERE key = '/lantern/2.html'",
+        "UPDATE chapter SET sha256 = 'abc' WHERE key = '/lantern/2.html'",
+        "UPDATE chapter SET raw = ? WHERE key = '/lantern/2.html'",
+    ],
+    ids=["not zlib", "other sha256", "not utf-8"],
+)
+def test_a_stored_text_that_does_not_expand_or_agree_is_refused(store, home, damage):
+    record = saved(store)
+    for n in (1, 2, 3):
+        store.save_body(record.id, key(n), body(n), NOW)
+    db = sqlite3.connect(home / "library.sqlite3", autocommit=True)
+    db.execute(damage, (zlib.compress(b"\xff\xfe lantern"),) if "?" in damage else ())
+    db.close()
+    before = all_rows(home)
+
+    bodies = store.bodies(record.id)
+    assert next(bodies) == (key(1), body(1))
+    with pytest.raises(StoreError, match=key(2)):
+        next(bodies)
+
+    assert all_rows(home) == before
+
+
+def test_a_home_that_is_a_file_is_refused(home):
+    home.write_bytes(b"not a folder")
+
+    with pytest.raises(StoreError):
+        Store.open(home)
+
+    assert home.read_bytes() == b"not a folder"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write each folder")
+def test_a_home_that_cannot_be_written_is_refused(home):
+    home.mkdir()
+    home.chmod(0o500)
+    try:
+        with pytest.raises(StoreError):
+            Store.open(home)
+        assert list(home.iterdir()) == []
+    finally:
+        home.chmod(0o700)
+
+
+def write_library(home: Path, content: bytes) -> Path:
+    home.mkdir()
+    path = home / "library.sqlite3"
+    path.write_bytes(content)
+    return path
+
+
+def plain_database(home: Path, *statements: str) -> bytes:
+    home.mkdir()
+    path = home / "library.sqlite3"
+    db = sqlite3.connect(path, autocommit=True)
+    for statement in statements:
+        db.execute(statement)
+    db.close()
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    "statements",
+    [
+        ("CREATE TABLE novel(id INTEGER PRIMARY KEY)", "PRAGMA user_version = 2"),
+        ("CREATE TABLE notes(text TEXT)",),
+    ],
+    ids=["a later version", "tables with no version"],
+)
+def test_a_file_of_another_program_or_version_is_refused_and_kept(home, statements):
+    content = plain_database(home, *statements)
+
+    with pytest.raises(StoreError, match="lightnovel-get"):
+        Store.open(home)
+
+    assert (home / "library.sqlite3").read_bytes() == content
+    assert sorted(p.name for p in home.iterdir()) == ["library.sqlite3"]
+
+
+def test_a_file_that_is_not_sqlite_is_refused_and_kept(home):
+    content = b"lantern notes, not a database\n" * 200
+    path = write_library(home, content)
+
+    with pytest.raises(StoreError):
+        Store.open(home)
+
+    assert path.read_bytes() == content
+    assert sorted(p.name for p in home.iterdir()) == ["library.sqlite3"]
+
+
+def test_a_damaged_file_is_refused_and_kept(home):
+    store = Store.open(home)
+    record = saved(store, 200)
+    for n in range(1, 201):
+        store.save_body(record.id, key(n), body(n, 30), NOW)
+    store.close()
+    path = home / "library.sqlite3"
+    content = bytearray(path.read_bytes())
+    content[4096 * 2 :] = b"\xa5" * (len(content) - 4096 * 2)
+    path.write_bytes(bytes(content))
+
+    with pytest.raises(StoreError):
+        damaged = Store.open(home)
+        try:
+            damaged.chapters(record.id)
+            list(damaged.bodies(record.id))
+        finally:
+            damaged.close()
+
+    assert path.read_bytes() == bytes(content)
+
+
+CHILD_WRITER = """
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from lightnovel_get.store import Store
+home, novel_id, count, line = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+store = Store.open(home)
+for n in range(1, count + 1):
+    store.save_body(novel_id, f"/lantern/{n}.html", line.format(n=n) * 60, datetime.now(UTC))
+"""
+
+
+def done_count(home: Path) -> int:
+    try:
+        with connect(home) as db:
+            count = db.execute("SELECT count(*) FROM chapter WHERE state = 'done'")
+            value = int(count.fetchall()[0][0])
+        db.close()
+    except sqlite3.OperationalError:
+        return 0
+    return value
+
+
+def test_a_kill_during_many_writes_leaves_each_done_row_with_its_text(home):
+    count = 5000
+    store = Store.open(home)
+    record = saved(store, count)
+    store.close()
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            CHILD_WRITER,
+            str(home),
+            str(record.id),
+            str(count),
+            BODY,
+        ],
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while done_count(home) < 50:
+            assert child.poll() is None, "the writer ended before the kill"
+            assert time.monotonic() < deadline, "the writer saved no 50 bodies in 60 s"
+            time.sleep(0.01)
+        child.send_signal(signal.SIGKILL)
+        _, errors = child.communicate(timeout=30)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=30)
+    assert child.returncode == -signal.SIGKILL, errors
+
+    with connect(home) as db:
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        rows = db.execute(
+            "SELECT key, state, raw, sha256 FROM chapter ORDER BY seq"
+        ).fetchall()
+    db.close()
+    done = [row for row in rows if row[1] == "done"]
+    assert 50 <= len(done) < count
+    assert len(rows) == count
+    for found, state, raw, sha256 in rows:
+        assert (state == "done") == (raw is not None)
+    for n, (found, _, raw, sha256) in enumerate(done, start=1):
+        expected = BODY.format(n=n) * 60
+        assert found == key(n)
+        assert zlib.decompress(raw).decode() == expected
+        assert sha256 == hashlib.sha256(expected.encode()).hexdigest()
+
+
+CHILD_WORKER = """
+import sys, time
+from datetime import UTC, datetime
+from pathlib import Path
+from lightnovel_get.model import ChapterRef
+from lightnovel_get.store import Store
+home, novel_id, role, seconds = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], float(sys.argv[4])
+store = Store.open(home)
+placed = {n: ChapterRef(f"/lantern/{n}.html", f"https://novels.test/lantern/{n}.html", f"Chapter {n}") for n in range(1, 201)}
+end = time.monotonic() + seconds
+rounds = 0
+while time.monotonic() < end:
+    rounds += 1
+    if role == "reader":
+        store.novels()
+        store.chapters(novel_id)
+        for _ in store.bodies(novel_id):
+            pass
+    else:
+        store.sync_toc(novel_id, placed, complete=True)
+        store.save_body(novel_id, f"/lantern/{rounds % 200 + 1}.html", "<p>lantern</p>" * 500, datetime.now(UTC))
+        store.save_failure(novel_id, f"/lantern/{(rounds * 7) % 200 + 1}.html", "busy")
+        time.sleep(0.01)
+store.close()
+print(rounds)
+"""
+
+
+def test_two_writers_and_a_reader_on_one_home_get_no_locked_error(home):
+    store = Store.open(home)
+    record = saved(store, 200)
+    store.close()
+    roles = ("writer", "writer", "reader")
+    children = [
+        subprocess.Popen(
+            [sys.executable, "-c", CHILD_WORKER, str(home), str(record.id), role, "2"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for role in roles
+    ]
+    results = []
+    try:
+        for child in children:
+            out, errors = child.communicate(timeout=60)
+            results.append((child.returncode, out.strip(), errors))
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=30)
+
+    for role, (returncode, out, errors) in zip(roles, results, strict=True):
+        assert returncode == 0, errors
+        assert "locked" not in errors
+        assert int(out) >= 5, f"the {role} did {out} rounds"
+
+
+CHILD_OPENER = """
+import sys
+from pathlib import Path
+from lightnovel_get.store import Store
+store = Store.open(Path(sys.argv[1]))
+print(len(store.novels()))
+store.close()
+"""
+
+
+def test_two_processes_that_open_a_new_home_at_once_both_succeed(tmp_path):
+    for attempt in range(5):
+        home = tmp_path / f"home-{attempt}"
+        children = [
+            subprocess.Popen(
+                [sys.executable, "-c", CHILD_OPENER, str(home)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(2)
+        ]
+        for child in children:
+            out, errors = child.communicate(timeout=60)
+            assert (child.returncode, out.strip()) == (0, "0"), errors
+        with connect(home) as db:
+            assert db.execute("PRAGMA user_version").fetchall() == [(1,)]
+            assert db.execute("PRAGMA journal_mode").fetchall() == [("wal",)]
+        db.close()

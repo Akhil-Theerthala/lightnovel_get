@@ -1,0 +1,497 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import sys
+import unicodedata
+import zlib
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from lightnovel_get.model import (
+    ChapterRef,
+    ChapterSelection,
+    Cover,
+    Novel,
+    State,
+    on_listed,
+)
+
+FILE_NAME = "library.sqlite3"
+VERSION = 1
+_ARTICLES = ("the", "a", "an")
+_BATCH = 50
+_SCHEMA = (
+    """CREATE TABLE novel(
+  id INTEGER PRIMARY KEY, source TEXT NOT NULL, url TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL, info TEXT NOT NULL, total INTEGER NOT NULL,
+  cover_url TEXT, cover BLOB, cover_media_type TEXT,
+  book_path TEXT, book_selection TEXT, book_fingerprint TEXT, checked_at TEXT)""",
+    """CREATE TABLE alias(
+  text TEXT PRIMARY KEY,
+  novel_id INTEGER NOT NULL REFERENCES novel(id) ON DELETE CASCADE)""",
+    """CREATE TABLE chapter(
+  novel_id INTEGER NOT NULL REFERENCES novel(id) ON DELETE CASCADE,
+  key TEXT NOT NULL, seq INTEGER NOT NULL, position INTEGER,
+  title TEXT NOT NULL, url TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending','done','locked','failed')),
+  raw BLOB, sha256 TEXT, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+  fetched_at TEXT,
+  PRIMARY KEY (novel_id, key), UNIQUE (novel_id, seq), UNIQUE (novel_id, position),
+  CHECK ((state = 'done') = (raw IS NOT NULL)))""",
+)
+_NOVEL = (
+    "SELECT id, source, url, title, info, total, cover_url, book_path,"
+    " book_selection, book_fingerprint, checked_at FROM novel"
+)
+
+
+def default_home() -> Path:
+    if home := os.environ.get("LIGHTNOVEL_GET_HOME"):
+        return Path(home)
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "lightnovel-get"
+    if data := os.environ.get("XDG_DATA_HOME"):
+        return Path(data) / "lightnovel-get"
+    return Path.home() / ".local" / "share" / "lightnovel-get"
+
+
+@dataclass(frozen=True)
+class NovelRecord:
+    id: int
+    # novel.cover_url is the address of the last cover that save_cover recorded.
+    novel: Novel
+    total: int
+    book_path: Path | None
+    book_selection: ChapterSelection | None
+    book_fingerprint: str | None
+    checked_at: datetime | None
+
+
+@dataclass(frozen=True)
+class StoredChapter:
+    key: str
+    url: str
+    title: str
+    position: int | None
+    seq: int
+    state: State
+    attempts: int
+    last_error: str | None
+
+
+@dataclass(frozen=True)
+class TocDiff:
+    added: tuple[int, ...]
+    inserted: tuple[int, ...]
+    unlocked: tuple[int, ...]
+    gone: int
+
+
+class Shifted(Exception):
+    pass
+
+
+class StoreError(Exception):
+    def __init__(self, path: Path, reason: str) -> None:
+        super().__init__(f"The library {path} cannot be used. {reason}")
+        self.path = path
+        self.reason = reason
+
+
+class Store:
+    def __init__(self, path: Path, db: sqlite3.Connection) -> None:
+        self._path = path
+        self._db = db
+
+    @classmethod
+    def open(cls, home: Path) -> Store:
+        path = home / FILE_NAME
+        try:
+            home.mkdir(parents=True, exist_ok=True)
+            db = sqlite3.connect(path, autocommit=True)
+        except (OSError, sqlite3.Error) as error:
+            raise StoreError(path, f"It cannot be opened: {error}.") from error
+        store = cls(path, db)
+        try:
+            store._prepare()
+        except BaseException:
+            db.close()
+            raise
+        return store
+
+    def _prepare(self) -> None:
+        with self._errors():
+            self._db.execute("PRAGMA busy_timeout = 5000")
+            with self._write():
+                version = self._value("PRAGMA user_version")
+                if version > VERSION:
+                    raise StoreError(
+                        self._path, "A later version of lightnovel-get made it."
+                    )
+                if version == 0 and self._value("SELECT count(*) FROM sqlite_schema"):
+                    raise StoreError(self._path, "It is not a lightnovel-get library.")
+                if version == 0:
+                    for statement in _SCHEMA:
+                        self._db.execute(statement)
+                    self._db.execute(f"PRAGMA user_version = {VERSION}")
+            self._db.execute("PRAGMA journal_mode = WAL")
+            self._db.execute("PRAGMA synchronous = FULL")
+            self._db.execute("PRAGMA foreign_keys = ON")
+
+    def close(self) -> None:
+        self._db.close()
+
+    @contextmanager
+    def _errors(self) -> Iterator[None]:
+        try:
+            yield
+        except sqlite3.Error as error:
+            raise StoreError(self._path, f"SQLite says: {error}.") from error
+
+    @contextmanager
+    def _write(self) -> Iterator[None]:
+        # The connection has autocommit=True, so the sqlite3 module starts no
+        # transaction by itself. Each write starts with BEGIN IMMEDIATE, which takes
+        # the write lock before the first read: in WAL mode a transaction that reads
+        # first and writes later can fail at once with "database is locked", and
+        # busy_timeout does not wait in that case. COMMIT ends it, and each exception
+        # ends it with ROLLBACK.
+        with self._errors():
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                self._db.execute("COMMIT")
+            except BaseException:
+                if self._db.in_transaction:
+                    self._db.execute("ROLLBACK")
+                raise
+
+    def _rows(self, sql: str, *args: object) -> list[Any]:
+        with self._errors():
+            return self._db.execute(sql, args).fetchall()
+
+    def _value(self, sql: str, *args: object) -> Any:
+        return self._rows(sql, *args)[0][0]
+
+    def _missing(self, what: str) -> StoreError:
+        return StoreError(self._path, f"It has no {what}.")
+
+    def novels(self) -> list[NovelRecord]:
+        return [_record(row) for row in self._rows(f"{_NOVEL} ORDER BY id")]
+
+    def novel_at(self, url: str) -> NovelRecord | None:
+        rows = self._rows(f"{_NOVEL} WHERE url = ?", url)
+        return _record(rows[0]) if rows else None
+
+    def novel_for(self, text: str) -> NovelRecord | None:
+        wanted = _plain(text)
+        if not wanted:
+            return None
+        records = self.novels()
+        ids = {record.id for record in records if _plain(record.novel.title) == wanted}
+        ids.update(
+            row[0]
+            for row in self._rows("SELECT novel_id FROM alias WHERE text = ?", wanted)
+        )
+        if len(ids) > 1:
+            raise StoreError(
+                self._path, f"The text {text!r} matches more than one novel."
+            )
+        return next((record for record in records if record.id in ids), None)
+
+    def remember(self, novel_id: int, text: str) -> None:
+        if plain := _plain(text):
+            with self._write():
+                self._db.execute(
+                    "INSERT OR REPLACE INTO alias(text, novel_id) VALUES (?, ?)",
+                    (plain, novel_id),
+                )
+
+    def save_novel(self, novel: Novel, total: int, now: datetime) -> NovelRecord:
+        checked_at = _stamp(now)
+        info = json.dumps(
+            {
+                "authors": novel.authors,
+                "genres": novel.genres,
+                "status": novel.status,
+                "description": novel.description,
+            }
+        )
+        with self._write():
+            rows = self._rows(
+                "SELECT title, source FROM novel WHERE url = ?", novel.url
+            )
+            if not rows:
+                self._db.execute(
+                    "INSERT INTO novel(source, url, title, info, total, checked_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (novel.source, novel.url, novel.title, info, total, checked_at),
+                )
+            elif tuple(rows[0]) != (novel.title, novel.source):
+                raise StoreError(
+                    self._path,
+                    f"It has {novel.url} with the title {rows[0][0]!r} from"
+                    f" {rows[0][1]}, not {novel.title!r} from {novel.source}.",
+                )
+            else:
+                self._db.execute(
+                    "UPDATE novel SET info = ?, total = ?, checked_at = ? WHERE url = ?",
+                    (info, total, checked_at, novel.url),
+                )
+            return _record(self._rows(f"{_NOVEL} WHERE url = ?", novel.url)[0])
+
+    def save_cover(self, novel_id: int, url: str, cover: Cover | None) -> None:
+        with self._write():
+            changed = self._db.execute(
+                "UPDATE novel SET cover_url = ?, cover = ?, cover_media_type = ?"
+                " WHERE id = ?",
+                (
+                    url,
+                    cover.data if cover else None,
+                    cover.media_type if cover else None,
+                    novel_id,
+                ),
+            )
+            if changed.rowcount == 0:
+                raise self._missing(f"novel {novel_id}")
+
+    def cover(self, novel_id: int) -> Cover | None:
+        rows = self._rows(
+            "SELECT cover, cover_media_type FROM novel WHERE id = ? AND cover IS NOT NULL",
+            novel_id,
+        )
+        return Cover(rows[0][0], rows[0][1]) if rows else None
+
+    def snapshot(self, novel_id: int) -> dict[int, str]:
+        rows = self._rows(
+            "SELECT position, key FROM chapter WHERE novel_id = ? AND position IS NOT NULL",
+            novel_id,
+        )
+        return dict(rows)
+
+    def sync_toc(
+        self, novel_id: int, placed: Mapping[int, ChapterRef], complete: bool
+    ) -> TocDiff:
+        with self._write():
+            stored: dict[str, tuple[int | None, State]] = {
+                key: (position, State(state))
+                for key, position, state in self._rows(
+                    "SELECT key, position, state FROM chapter WHERE novel_id = ?",
+                    novel_id,
+                )
+            }
+            if complete:
+                self._db.execute(
+                    "UPDATE chapter SET position = NULL WHERE novel_id = ?", (novel_id,)
+                )
+            else:
+                _check_in_step(stored, placed)
+            first_new = self._value(
+                "SELECT coalesce(max(seq), 0) + 1 FROM chapter WHERE novel_id = ?",
+                novel_id,
+            )
+            seq = first_new
+            added: list[int] = []
+            unlocked: list[int] = []
+            for position, ref in sorted(placed.items()):
+                before = stored[ref.key][1] if ref.key in stored else None
+                state = on_listed(before, ref.access)
+                if ref.key in stored:
+                    self._db.execute(
+                        "UPDATE chapter SET position = ?, title = ?, url = ?, state = ?"
+                        " WHERE novel_id = ? AND key = ?",
+                        (position, ref.title, ref.url, state, novel_id, ref.key),
+                    )
+                    if before is State.LOCKED and state is State.PENDING:
+                        unlocked.append(position)
+                else:
+                    self._db.execute(
+                        "INSERT INTO chapter(novel_id, key, seq, position, title, url,"
+                        " state) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (novel_id, ref.key, seq, position, ref.title, ref.url, state),
+                    )
+                    seq += 1
+                    added.append(position)
+            last_stored = self._value(
+                "SELECT coalesce(max(position), 0) FROM chapter"
+                " WHERE novel_id = ? AND seq < ?",
+                novel_id,
+                first_new,
+            )
+            listed = {ref.key for ref in placed.values()}
+            return TocDiff(
+                added=tuple(added),
+                inserted=tuple(p for p in added if p < last_stored),
+                unlocked=tuple(unlocked),
+                gone=len(stored.keys() - listed) if complete else 0,
+            )
+
+    def chapters(self, novel_id: int) -> list[StoredChapter]:
+        rows = self._rows(
+            "SELECT key, url, title, position, seq, state, attempts, last_error"
+            " FROM chapter WHERE novel_id = ? ORDER BY seq",
+            novel_id,
+        )
+        return [
+            StoredChapter(key, url, title, position, seq, State(state), attempts, error)
+            for key, url, title, position, seq, state, attempts, error in rows
+        ]
+
+    def save_body(self, novel_id: int, key: str, raw: str, now: datetime) -> None:
+        data = raw.encode()
+        values = (zlib.compress(data), hashlib.sha256(data).hexdigest(), _stamp(now))
+        with self._write():
+            changed = self._db.execute(
+                "UPDATE chapter SET state = 'done', raw = ?, sha256 = ?, fetched_at = ?"
+                " WHERE novel_id = ? AND key = ?",
+                (*values, novel_id, key),
+            )
+            if changed.rowcount == 0:
+                raise self._missing(f"chapter {key} of novel {novel_id}")
+
+    def save_failure(self, novel_id: int, key: str, reason: str) -> None:
+        with self._write():
+            rows = self._rows(
+                "SELECT state FROM chapter WHERE novel_id = ? AND key = ?",
+                novel_id,
+                key,
+            )
+            if not rows:
+                raise self._missing(f"chapter {key} of novel {novel_id}")
+            if rows[0][0] != State.DONE:
+                self._db.execute(
+                    "UPDATE chapter SET state = 'failed', attempts = attempts + 1,"
+                    " last_error = ? WHERE novel_id = ? AND key = ?",
+                    (reason, novel_id, key),
+                )
+
+    def bodies(self, novel_id: int) -> Iterator[tuple[str, str]]:
+        # Each batch is read whole, so no read transaction stays open while the
+        # caller works between two items.
+        last = 0
+        while rows := self._rows(
+            "SELECT seq, key, raw, sha256 FROM chapter"
+            " WHERE novel_id = ? AND state = 'done' AND seq > ? ORDER BY seq LIMIT ?",
+            novel_id,
+            last,
+            _BATCH,
+        ):
+            for last, key, raw, sha256 in rows:
+                yield key, self._expand(key, raw, sha256)
+
+    def _expand(self, key: str, raw: bytes, sha256: str) -> str:
+        try:
+            data = zlib.decompress(raw)
+            text = data.decode()
+        except (zlib.error, UnicodeDecodeError) as error:
+            raise StoreError(
+                self._path, f"The text of chapter {key} does not expand: {error}."
+            ) from error
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise StoreError(
+                self._path, f"The text of chapter {key} does not agree with its sha256."
+            )
+        return text
+
+    def set_book(self, novel_id: int, path: Path, selection: ChapterSelection) -> None:
+        book = (str(path), selection.label())
+        with self._write():
+            rows = self._rows(
+                "SELECT book_path, book_selection FROM novel WHERE id = ?", novel_id
+            )
+            if not rows:
+                raise self._missing(f"novel {novel_id}")
+            if tuple(rows[0]) != book:
+                self._db.execute(
+                    "UPDATE novel SET book_path = ?, book_selection = ?,"
+                    " book_fingerprint = NULL WHERE id = ?",
+                    (*book, novel_id),
+                )
+
+    def mark_written(self, novel_id: int, fingerprint: str) -> None:
+        with self._write():
+            changed = self._db.execute(
+                "UPDATE novel SET book_fingerprint = ? WHERE id = ?",
+                (fingerprint, novel_id),
+            )
+            if changed.rowcount == 0:
+                raise self._missing(f"novel {novel_id}")
+
+    def forget(self, novel_id: int) -> None:
+        with self._write():
+            self._db.execute("DELETE FROM novel WHERE id = ?", (novel_id,))
+
+
+def _check_in_step(
+    stored: Mapping[str, tuple[int | None, State]], placed: Mapping[int, ChapterRef]
+) -> None:
+    at = {
+        position: key for key, (position, _) in stored.items() if position is not None
+    }
+    for position, ref in placed.items():
+        if ref.key in stored and stored[ref.key][0] != position:
+            raise Shifted(
+                f"The store has {ref.key} at {stored[ref.key][0]}, the site at {position}."
+            )
+        if at.get(position, ref.key) != ref.key:
+            raise Shifted(
+                f"The store has {at[position]} at {position}, the site has {ref.key}."
+            )
+
+
+def _record(row: Any) -> NovelRecord:
+    (
+        novel_id,
+        source,
+        url,
+        title,
+        info,
+        total,
+        cover_url,
+        book_path,
+        selection,
+        fingerprint,
+        checked_at,
+    ) = row
+    details = json.loads(info)
+    return NovelRecord(
+        id=novel_id,
+        novel=Novel(
+            title=title,
+            url=url,
+            authors=tuple(details["authors"]),
+            genres=tuple(details["genres"]),
+            status=details["status"],
+            description=details["description"],
+            cover_url=cover_url,
+            source=source,
+        ),
+        total=total,
+        book_path=Path(book_path) if book_path is not None else None,
+        book_selection=ChapterSelection.parse(selection) if selection else None,
+        book_fingerprint=fingerprint,
+        checked_at=datetime.fromisoformat(checked_at) if checked_at else None,
+    )
+
+
+def _stamp(now: datetime) -> str:
+    if now.utcoffset() is None:
+        raise ValueError(f"The time {now} has no time zone.")
+    return now.astimezone(UTC).isoformat()
+
+
+def _plain(text: str) -> str:
+    words = "".join(
+        " " if unicodedata.category(char).startswith("P") else char
+        for char in text.lower()
+    ).split()
+    if words and words[0] in _ARTICLES:
+        words = words[1:]
+    return " ".join(words)
