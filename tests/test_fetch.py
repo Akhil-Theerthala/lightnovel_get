@@ -1921,6 +1921,7 @@ def test_an_interim_answer_is_not_a_page(status, method):
 
     assert type(raised.value) is FetchError
     assert raised.value.reason == UNREADABLE_ANSWER
+    assert raised.value.url == "http://novel.test/page"
     assert session.urls == ["http://novel.test/robots.txt", "http://novel.test/page"]
 
 
@@ -1933,6 +1934,48 @@ def test_an_interim_answer_for_robots_txt_stops_the_run(status):
 
     assert raised.value.reason == "could not be read: " + UNREADABLE_ANSWER
     assert session.urls == ["http://novel.test/robots.txt"]
+
+
+def test_an_interim_answer_for_the_target_of_a_redirect_names_the_target():
+    fetcher, session = replaced(
+        answer(404),
+        answer(302, location="http://other.test/next"),
+        answer(404),
+        answer(103),
+        answer(body=b"late"),
+        delay=0,
+    )
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text("http://novel.test/page")
+
+    assert type(raised.value) is FetchError
+    assert raised.value.reason == UNREADABLE_ANSWER
+    assert raised.value.url == "http://other.test/next"
+    assert session.urls == [
+        "http://novel.test/robots.txt",
+        "http://novel.test/page",
+        "http://other.test/robots.txt",
+        "http://other.test/next",
+    ]
+
+
+def test_an_interim_answer_for_the_target_of_a_robots_txt_redirect_stops_the_run():
+    fetcher, session = replaced(
+        answer(302, location="http://other.test/robots.txt"),
+        answer(103),
+        answer(body=b"late"),
+        delay=0,
+    )
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text("http://novel.test/page")
+
+    assert raised.value.reason == "could not be read: " + UNREADABLE_ANSWER
+    assert session.urls == [
+        "http://novel.test/robots.txt",
+        "http://other.test/robots.txt",
+    ]
 
 
 EARLY_HINTS = b"HTTP/1.1 103 Early Hints\r\nLink: </s.css>; rel=preload\r\n\r\n"
