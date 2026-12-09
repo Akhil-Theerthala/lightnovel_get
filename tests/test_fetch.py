@@ -2882,3 +2882,137 @@ def test_each_character_that_str_strip_removes_at_an_end_of_a_number_does_not_co
                 wrong.append((value, got))
     assert wrong == []
     assert sum(c.isspace() for c in characters) >= 25
+
+
+@REDIRECTS
+@pytest.mark.parametrize(
+    ("status", "location", "form", "cause"),
+    [
+        pytest.param(
+            302,
+            "//reader@a.test/x{}y",
+            "http://reader@a.test/x{}y",
+            HAS_USER,
+            id="no-scheme",
+        ),
+        pytest.param(
+            302,
+            "mailto:reader{}@a.test",
+            "mailto:reader{}@a.test",
+            NOT_HTTP,
+            id="mailto",
+        ),
+        pytest.param(
+            302, "FTP://a.test/x{}y", "FTP://a.test/x{}y", NOT_HTTP, id="capital-scheme"
+        ),
+        *[
+            pytest.param(
+                status,
+                "ftp://a.test/x{}y",
+                "ftp://a.test/x{}y",
+                NOT_HTTP,
+                id=str(status),
+            )
+            for status in [301, 303, 307, 308]
+        ],
+    ],
+)
+def test_a_character_that_is_not_printable_in_a_redirect_target_of_each_other_form_becomes_u_fffd(
+    status, location, form, cause, redirected, stop, prefix
+):
+    urls = requests_before_a_redirect(redirected)
+    wrong = []
+    for character in NOT_PRINTABLE:
+        target = form.format(character)
+        reason = f"{prefix}the site sent a redirect to {printable(target)}, and {cause}"
+        redirect = answer(
+            status, location=location.format(character).encode().decode("latin-1")
+        )
+        first = (answer(404), redirect) if redirected == "page" else (redirect,)
+        fetcher, session = replaced(*first, answer(body=b"late"), delay=0)
+
+        with pytest.raises(FetchError) as raised:
+            fetcher.text("http://novel.test/page")
+
+        got = (type(raised.value), raised.value.reason, session.urls)
+        if got != (stop, reason, urls):
+            wrong.append((f"U+{ord(character):04X}", got))
+    assert wrong == []
+
+
+@REDIRECTS
+@pytest.mark.parametrize(
+    "form",
+    [
+        pytest.param("http://reader@a.test/x{}y", id="path"),
+        pytest.param("http://rea{}der@a.test/x", id="user-name"),
+        pytest.param("http://reader:se{}cret@a.test/x", id="password"),
+        pytest.param("http://reader@a.test/x?q={}y", id="query"),
+        pytest.param("http://reader@a.test/x#{}y", id="fragment"),
+    ],
+)
+def test_each_character_of_a_redirect_target_with_a_user_name_that_is_not_printable_becomes_u_fffd(
+    form, redirected, stop, prefix
+):
+    characters = "".join(
+        c
+        for c in map(chr, range(0x10000))
+        if not c.isprintable()
+        and not 0xD800 <= ord(c) <= 0xDFFF
+        and c not in (chr(9), chr(10), chr(13))
+    )
+    target = form.format(characters)
+    reason = f"{prefix}the site sent a redirect to {printable(target)}, and {HAS_USER}"
+
+    got = result_of_a_redirect_to(target, redirected)
+
+    assert got == (stop, reason, requests_before_a_redirect(redirected))
+    assert len(characters) >= 7000
+
+
+@pytest.mark.parametrize(
+    "date",
+    [{}, {"Date": D0}, {"Date": "x"}, {"Date": f" {D0} "}],
+    ids=["no-date-header", "a-date", "not-a-date", "a-date-with-a-space-at-each-end"],
+)
+def test_white_space_counts_only_at_the_two_ends_of_a_number(date):
+    rows = [
+        (" 7 ", 7.0),
+        ("  7", 7.0),
+        ("7  ", 7.0),
+        (chr(9) + " 7", 7.0),
+        (chr(9) + chr(9) + "7" + chr(10) + chr(10), 7.0),
+        (chr(0xA0) + "7" + chr(0x2028), 7.0),
+        ("7 7", None),
+        ("1" + chr(9) + "2", None),
+        ("1" + chr(0xA0) + "2", None),
+    ]
+    wrong = []
+    for value, wait in rows:
+        got = classify(503, {"Retry-After": value, **date}, PAGE, PAGE, "")
+
+        if got != Retry(wait):
+            wrong.append((value, got))
+    assert wrong == []
+
+
+@pytest.mark.parametrize(
+    ("date", "wait"),
+    [
+        pytest.param(f"  {D0}  ", 60.0, id="two-spaces-at-each-end"),
+        pytest.param(
+            chr(9) + " " + D0 + chr(10) + chr(0xA0),
+            60.0,
+            id="two-characters-at-each-end",
+        ),
+        pytest.param(D0.replace(" ", "  ", 1), None, id="two-spaces-in-the-middle"),
+        pytest.param(D0.replace(" 08", chr(9) + "08"), None, id="a-tab-in-the-middle"),
+        pytest.param(
+            D0.replace(" 08", chr(0xA0) + "08"), None, id="u-00a0-in-the-middle"
+        ),
+    ],
+)
+def test_white_space_counts_only_at_the_two_ends_of_the_date_header(date, wait):
+    headers = {"Retry-After": D60, "Date": date}
+
+    assert classify(503, headers, PAGE, PAGE, "") == Retry(wait)
