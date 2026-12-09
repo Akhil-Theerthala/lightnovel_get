@@ -1579,7 +1579,7 @@ def test_sync_toc_refuses_a_list_with_a_key_at_two_positions(
     assert all_rows(home) == before
 
 
-def test_only_a_library_that_cannot_be_opened_or_read_is_called_unusable(store, home):
+def test_the_text_of_three_refused_calls_and_of_a_file_of_a_later_version(store, home):
     record = saved(store)
     texts = []
     for call in (
