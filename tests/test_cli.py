@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import functools
 import io
-import re
 from pathlib import Path
 
 import ebooklib
@@ -1015,9 +1014,24 @@ def test_a_repeated_chapter_key_is_downloaded_one_time(tmp_path, capsys):
 
 
 ESC, BEL = chr(27), chr(7)
-NOT_PRINTABLE = (ESC, BEL, chr(0x9B), chr(0x202E), chr(0x2028))
+NOT_PRINTABLE = (
+    ESC,
+    BEL,
+    chr(0x01),
+    chr(0x9B),
+    chr(0x202E),
+    chr(0x2028),
+    chr(0x2029),
+    chr(0x200B),
+    chr(0xFEFF),
+    chr(0xAD),
+)
 REPLACEMENT = chr(0xFFFD)
-CSI_SEQUENCE = re.compile(ESC + r"\[[0-9;?]*[A-Za-z]")
+RICH_CONTROLS = (ESC + "[?25l", ESC + "[?25h", ESC + "[2K", ESC + "[1A")
+
+
+def each_escape_is_from_rich(shown: str) -> bool:
+    return shown.count(ESC) == sum(shown.count(control) for control in RICH_CONTROLS)
 
 
 @pytest.fixture
@@ -1035,7 +1049,7 @@ def screen(monkeypatch):
     def read() -> str:
         text = terminal.getvalue()
         assert text, "the command wrote nothing to the terminal"
-        return CSI_SEQUENCE.sub("", text)
+        return text
 
     return read
 
@@ -1045,16 +1059,16 @@ def test_a_character_that_is_not_printable_reaches_the_screen_as_a_replacement(
 ):
     marks = "".join(NOT_PRINTABLE)
     novel = a_novel(
-        title="Dust" + ESC + "]0;Brass" + BEL + marks,
+        title="Dust" + ESC + "]0;Brass" + BEL + ESC + "[7;31m" + marks,
         authors=("Mira" + marks,),
-        genres=("Fantasy" + marks,),
+        genres=("Fantasy" + marks + "\t\n",),
         status="Ongoing" + marks,
         url=NOVEL_URL + marks,
     )
-    failed_url = f"{NOVEL_URL}/3" + ESC + "]0;x" + BEL
+    failed_url = f"{NOVEL_URL}/3" + ESC + "]0;x" + BEL + ESC + "[2J"
     source = FakeSource(
         novel,
-        titles={2: "Gear 2" + marks},
+        titles={2: "Gear 2" + ESC + "[7;31m" + marks},
         failures={3: FetchError(failed_url, "HTTP 500")},
     )
 
@@ -1062,22 +1076,31 @@ def test_a_character_that_is_not_printable_reaches_the_screen_as_a_replacement(
 
     shown = screen()
     assert code == 1
-    for character in NOT_PRINTABLE:
+    assert each_escape_is_from_rich(shown)
+    assert ESC + "[7;31m" not in shown and ESC + "[2J" not in shown
+    for character in NOT_PRINTABLE[1:]:
         assert character not in shown
     replaced = REPLACEMENT * len(NOT_PRINTABLE)
     for text in (
         f"Loading {NOVEL_URL}/typed{replaced}",
-        "Dust" + REPLACEMENT + "]0;Brass" + REPLACEMENT + replaced,
+        "Dust"
+        + REPLACEMENT
+        + "]0;Brass"
+        + REPLACEMENT
+        + REPLACEMENT
+        + "[7;31m"
+        + replaced,
         "Mira" + replaced,
-        "Fantasy" + replaced,
+        "Fantasy" + replaced + REPLACEMENT * 2,
         "Ongoing" + replaced,
         NOVEL_URL + replaced,
-        "Gear 2" + replaced,
+        "Gear 2" + REPLACEMENT + "[7;31m" + replaced,
         f"Chapter 3 stopped the run. The request for {NOVEL_URL}/3"
         + REPLACEMENT
         + "]0;x"
         + REPLACEMENT
-        + " failed: HTTP 500.",
+        + REPLACEMENT
+        + "[2J failed: HTTP 500.",
     ):
         assert text in shown
 

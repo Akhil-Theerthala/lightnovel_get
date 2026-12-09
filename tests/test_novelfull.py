@@ -156,6 +156,27 @@ def test_chapter_key_is_the_address_path():
     assert {ref.access for ref in toc.first_page} == {Access.FREE}
 
 
+def test_chapter_title_is_the_title_attribute_of_the_link_or_else_its_text():
+    site = pages.site(4)
+    html = site[pages.NOVEL_URL]
+    for number, attribute in ((2, 'title="Shelf Two"'), (3, ""), (4, 'title=""')):
+        old = f'title="{pages.chapter_title(number)}"'
+        assert html.count(old) == 1
+        html = html.replace(old, attribute)
+    site[pages.NOVEL_URL] = html
+    source, _ = source_with(site)
+
+    _, toc = source.novel(pages.NOVEL_URL)
+
+    assert isinstance(toc, Paged)
+    assert [ref.title for ref in toc.first_page] == [
+        "Chapter 1: Shelf 1 of the Archive",
+        "Shelf Two",
+        "Chapter 3: Shelf 3 of the Archive",
+        "Chapter 4: Shelf 4 of the Archive",
+    ]
+
+
 @pytest.mark.parametrize(
     "typed",
     [
