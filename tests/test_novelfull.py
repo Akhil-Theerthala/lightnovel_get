@@ -819,6 +819,18 @@ def test_a_file_name_of_the_output_is_kept_when_the_list_ends_before_the_count(
     )
 
 
+TEMPLATE_FIRST = (
+    '<html><body><template><div id="chapter-content"><p>tpl</p></div></template>'
+    '<div id="chapter-content"><p>real</p></div></body></html>'
+)
+
+
+def test_extract_chapter_skips_a_content_element_in_a_template():
+    assert extract_chapter(TEMPLATE_FIRST, pages.chapter_url(1)) == (
+        '<div id="chapter-content"><p>real</p></div>'
+    )
+
+
 CHAPTER_PAGES = [
     (
         pages.chapter_page(
@@ -841,6 +853,7 @@ CHAPTER_PAGES = [
         "<div><p>Nested</p></div>",
     ),
     (pages.chapter_page([]), "ParseError: the chapter has no text"),
+    (TEMPLATE_FIRST, "<p>real</p>"),
     (
         pages.chapter_page(["Lost text."], content_id="something-else"),
         "ParseError: the chapter content was not found",

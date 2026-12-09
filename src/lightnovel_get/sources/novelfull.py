@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -17,9 +18,25 @@ MAX_LIST_PAGES = 10000
 
 _REMOVED_TAGS = ("script", "style", "ins", "iframe", "noscript", "img")
 _SITE_NOTICE = "report chapter"
-_CONTENT = SoupStrainer("div", id="chapter-content")
 _APOSTROPHES = re.compile("['\u2019]")
 _NOT_SLUG = re.compile(r"[^a-z0-9]+")
+
+
+class _ContentOrTemplate(SoupStrainer):
+    """Keeps each content div and each template, with all that is in them.
+
+    select_one does not match an element in a template, so the parse needs the templates too.
+    """
+
+    def allow_tag_creation(
+        self, nsprefix: str | None, name: str, attrs: Mapping[str, object] | None
+    ) -> bool:
+        return name == "template" or (
+            name == "div" and (attrs or {}).get("id") == "chapter-content"
+        )
+
+
+_CONTENT = _ContentOrTemplate()
 
 
 @dataclass(frozen=True)
@@ -149,8 +166,8 @@ def extract_chapter(html: str, url: str) -> str:
 
 
 def _content(html: str) -> Tag | None:
-    return BeautifulSoup(html, "lxml", parse_only=_CONTENT).find(
-        "div", id="chapter-content"
+    return BeautifulSoup(html, "lxml", parse_only=_CONTENT).select_one(
+        "div#chapter-content"
     )
 
 
