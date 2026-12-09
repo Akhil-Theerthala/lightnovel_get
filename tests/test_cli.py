@@ -776,6 +776,31 @@ def test_a_redirect_to_a_file_address_stops_with_a_text_that_names_the_redirect(
     assert "connection failed" not in screen
 
 
+class NovelPageSource(FetchingSource):
+    def novel(self, url: str) -> Novel:
+        self._fetcher.text(self._novel.url)
+        return super().novel(url)
+
+
+def test_a_redirect_target_with_a_control_character_does_not_reach_the_screen(
+    tmp_path, serve, capsys
+):
+    target = "ftp://a.test/" + chr(27) + "]0;pwned" + chr(7) + chr(27) + "[2J"
+    server = serve(Reply(status=302, headers={"Location": target}), Reply(body=b"x"))
+    novel = a_novel(url=server.url + "/dust-and-brass")
+    argv = [NOVEL_URL, "-c", "1-3", "-o", str(tmp_path), "--delay", "0"]
+
+    code = main(argv, make_sources=lambda fetcher: (NovelPageSource(novel, fetcher),))
+
+    assert code == 1
+    assert server.paths == ["/robots.txt", "/dust-and-brass"]
+    output = capsys.readouterr()
+    screen = output.out + output.err
+    assert "the site sent a redirect to ftp://a.test/" in screen
+    assert chr(27) not in screen
+    assert chr(7) not in screen
+
+
 def test_the_book_holds_the_novel_facts_and_the_chapter_text(tmp_path):
     target = tmp_path / "brass.epub"
 

@@ -2303,3 +2303,44 @@ def test_the_tool_reads_a_date_only_in_the_form_of_http():
         assert len(waits) == (wait is not None), value
     assert dates >= 100
     assert len(values) - dates >= 100
+
+
+NOT_HTTP = "the address does not start with http:// or https://"
+REDIRECT_TARGETS = [
+    (
+        "ftp://a.test/" + chr(27) + "]0;pwned" + chr(7) + chr(27) + "[2J",
+        "ftp://a.test/�]0;pwned��[2J",
+    ),
+    ("ftp://a.test/a" + chr(0x9B) + "2Jb", "ftp://a.test/a�2Jb"),
+    (
+        "ftp://a.test/a" + chr(0x202E) + "b" + chr(0x2028) + "c",
+        "ftp://a.test/a�b�c",
+    ),
+    ("ftp://a.test/第一章 é", "ftp://a.test/第一章 é"),
+]
+
+
+@pytest.mark.parametrize(("target", "shown"), REDIRECT_TARGETS)
+@pytest.mark.parametrize("redirected", ["page", "robots.txt"])
+def test_the_target_of_a_redirect_in_a_text_has_no_control_character(
+    redirected, target, shown
+):
+    redirect = answer(302, location=target.encode().decode("latin-1"))
+    first = (answer(404), redirect) if redirected == "page" else (redirect,)
+    fetcher, session = replaced(*first, answer(body=b"late"), delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text("http://novel.test/page")
+
+    reason = f"the site sent a redirect to {shown}, and {NOT_HTTP}"
+    if redirected == "page":
+        assert type(raised.value) is FetchError
+        assert raised.value.reason == reason
+        assert session.urls == [
+            "http://novel.test/robots.txt",
+            "http://novel.test/page",
+        ]
+    else:
+        assert type(raised.value) is RobotsError
+        assert raised.value.reason == "could not be read: " + reason
+        assert session.urls == ["http://novel.test/robots.txt"]

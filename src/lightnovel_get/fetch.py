@@ -394,8 +394,13 @@ def _redirect(response: requests.Response, url: str) -> _Address | None:
     try:
         return _address(target)
     except FetchError as error:
-        reason = f"the site sent a redirect to {target}, and {error.reason}"
+        shown = _printable(target)
+        reason = f"the site sent a redirect to {shown}, and {error.reason}"
         raise FetchError(url, reason) from error
+
+
+def _printable(text: str) -> str:
+    return "".join(char if char.isprintable() else "\ufffd" for char in text)
 
 
 def _classify(response: requests.Response, url: str) -> FetchError | Retry | None:
