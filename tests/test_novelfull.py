@@ -177,6 +177,7 @@ def test_a_chapter_address_that_cannot_be_read_on_a_middle_list_page_is_a_parse_
     "href",
     [
         f"/{pages.SLUG}.html?page={'9' * 5000}",
+        f"/{pages.SLUG}.html?page=0",
         "http://[x/the-lantern-archivist.html?page=3",
     ],
 )

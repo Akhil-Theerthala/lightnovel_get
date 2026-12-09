@@ -941,7 +941,7 @@ def test_a_character_that_is_not_printable_reaches_the_screen_as_a_replacement(
         failures={3: FetchError(failed_url, "HTTP 500")},
     )
 
-    code = run(source, NOVEL_URL, "-c", "1-3", "-o", str(tmp_path))
+    code = run(source, f"{NOVEL_URL}/typed{marks}", "-c", "1-3", "-o", str(tmp_path))
 
     shown = screen()
     assert code == 1
@@ -949,6 +949,7 @@ def test_a_character_that_is_not_printable_reaches_the_screen_as_a_replacement(
         assert character not in shown
     replaced = REPLACEMENT * len(NOT_PRINTABLE)
     for text in (
+        f"Loading {NOVEL_URL}/typed{replaced}",
         "Dust" + REPLACEMENT + "]0;Brass" + REPLACEMENT + replaced,
         "Mira" + replaced,
         "Fantasy" + replaced,
