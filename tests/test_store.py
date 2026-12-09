@@ -13,6 +13,7 @@ import warnings
 import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -350,6 +351,48 @@ def test_save_novel_again_changes_the_total_the_time_and_the_details(store, home
         assert db.execute(
             "SELECT count(*), total, checked_at FROM novel"
         ).fetchall() == [(1, 130, "2026-12-02T18:05:07+00:00")]
+
+
+def test_novels_gives_the_novels_in_the_order_of_their_first_save(store):
+    for title, url in (
+        ("Dust and Brass", "https://novels.test/m.html"),
+        ("Amber Gate", "https://novels.test/z.html"),
+        ("Cold Harbor", "https://novels.test/a.html"),
+    ):
+        store.save_novel(a_novel(title, url), 3, NOW)
+    order = ["Dust and Brass", "Amber Gate", "Cold Harbor"]
+    assert [record.novel.title for record in store.novels()] == order
+
+    store.save_novel(a_novel("Dust and Brass", "https://novels.test/m.html"), 4, LATER)
+
+    assert [record.novel.title for record in store.novels()] == order
+
+
+def test_novel_at_gives_the_novel_at_exactly_that_address(store):
+    store.save_novel(
+        a_novel("The Lantern Archivist", "http://novel.test/axb.html"), 3, NOW
+    )
+    store.save_novel(a_novel("Dust and Brass", "http://novel.test/a_b.html"), 3, NOW)
+
+    first = store.novel_at("http://novel.test/axb.html")
+    second = store.novel_at("http://novel.test/a_b.html")
+
+    assert first is not None and first.novel.title == "The Lantern Archivist"
+    assert second is not None and second.novel.title == "Dust and Brass"
+    assert store.novel_at("http://novel.test/a%b.html") is None
+
+
+def test_a_novel_keeps_the_order_of_its_authors_and_genres(store):
+    novel = replace(a_novel(), authors=("Zed", "Amy"), genres=("Mystery", "Adventure"))
+
+    records = [store.save_novel(novel, 3, NOW), store.novels()[0], store.novel_at(URL)]
+
+    for record in records:
+        assert record is not None
+        assert (record.novel.authors, record.novel.genres) == (
+            ("Zed", "Amy"),
+            ("Mystery", "Adventure"),
+        )
 
 
 def test_a_time_is_stored_in_utc_and_read_back_as_the_same_instant(store, home):
