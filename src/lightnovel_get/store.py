@@ -228,25 +228,24 @@ class Store:
             }
         )
         with self._write():
-            rows = self._rows(
-                "SELECT title, source FROM novel WHERE url = ?", novel.url
-            )
+            rows = self._rows("SELECT source FROM novel WHERE url = ?", novel.url)
             if not rows:
                 self._db.execute(
                     "INSERT INTO novel(source, url, title, info, total, checked_at)"
                     " VALUES (?, ?, ?, ?, ?, ?)",
                     (novel.source, novel.url, novel.title, info, total, checked_at),
                 )
-            elif tuple(rows[0]) != (novel.title, novel.source):
+            elif rows[0][0] != novel.source:
                 raise StoreError(
                     self._path,
-                    f"The library has {novel.url} with the title {rows[0][0]!r} from"
-                    f" {rows[0][1]}, not {novel.title!r} from {novel.source}.",
+                    f"The library has {novel.url} from {rows[0][0]},"
+                    f" not from {novel.source}.",
                 )
             else:
                 self._db.execute(
-                    "UPDATE novel SET info = ?, total = ?, checked_at = ? WHERE url = ?",
-                    (info, total, checked_at, novel.url),
+                    "UPDATE novel SET title = ?, info = ?, total = ?, checked_at = ?"
+                    " WHERE url = ?",
+                    (novel.title, info, total, checked_at, novel.url),
                 )
             return _record(self._rows(f"{_NOVEL} WHERE url = ?", novel.url)[0])
 

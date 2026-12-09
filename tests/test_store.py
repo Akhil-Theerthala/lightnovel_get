@@ -1062,18 +1062,83 @@ def test_a_novel_or_a_key_that_the_store_does_not_have_is_refused(store, home, c
 
 
 @pytest.mark.parametrize(
-    ("title", "source"),
-    [("The Lantern Keeper", "novelfull"), ("The Lantern Archivist", "other")],
+    ("old", "new", "old_text_finds_it"),
+    [
+        pytest.param("Lantern Archivst", "Lantern Archivist", False, id="C1 spelling"),
+        pytest.param(
+            "The lantern archivist", "The Lantern Archivist", True, id="C2 case"
+        ),
+    ],
 )
-def test_save_novel_refuses_a_stored_address_with_a_new_title_or_source(
-    store, home, title, source
+def test_save_novel_writes_the_new_title_of_a_stored_address(
+    store, home, tmp_path, old, new, old_text_finds_it
 ):
+    first = store.save_novel(a_novel(title=old), 3, NOW)
+    store.sync_toc(first.id, numbered(1, 2, 3), complete=True)
+    store.save_body(first.id, key(2), body(2), NOW)
+    store.remember(first.id, "lantern book")
+    store.save_cover(first.id, COVER_A, Cover(b"\xff\xd8\xff lantern", "image/jpeg"))
+    store.set_book(first.id, tmp_path / "a.epub", ChapterSelection.parse("100-"))
+    store.mark_written(first.id, "fingerprint-1")
+    before = all_rows(home)
+
+    record = store.save_novel(
+        a_novel(title=new, authors=("Mira Vell", "Oren Tal")), 4, LATER
+    )
+
+    assert record == NovelRecord(
+        id=first.id,
+        novel=a_novel(title=new, authors=("Mira Vell", "Oren Tal")),
+        total=4,
+        book_path=tmp_path / "a.epub",
+        book_selection=ChapterSelection.parse("100-"),
+        book_fingerprint="fingerprint-1",
+        checked_at=LATER,
+    )
+    with connect(home) as db:
+        assert db.execute(
+            "SELECT id, source, url, title, total, checked_at, cover_url, cover,"
+            " cover_media_type, book_path, book_selection, book_fingerprint FROM novel"
+        ).fetchall() == [
+            (
+                first.id,
+                "novelfull",
+                URL,
+                new,
+                4,
+                "2026-12-02T18:05:07+00:00",
+                COVER_A,
+                b"\xff\xd8\xff lantern",
+                "image/jpeg",
+                str(tmp_path / "a.epub"),
+                "100-",
+                "fingerprint-1",
+            )
+        ]
+    after = all_rows(home)
+    assert after["alias"] == before["alias"] == [("lantern book", first.id)]
+    assert after["chapter"] == before["chapter"]
+    assert [row[5] for row in chapter_rows(home, first.id)] == [
+        "pending",
+        "done",
+        "pending",
+    ]
+    assert read_bodies(store, first.id) == [(key(2), body(2))]
+    assert store.novel_for(new) == record
+    assert store.novel_for(old) == (record if old_text_finds_it else None)
+
+
+@pytest.mark.parametrize(
+    "title", ["The Lantern Archivist", "The Lantern Keeper"], ids=["C3", "new title"]
+)
+def test_save_novel_refuses_a_stored_address_from_another_source(store, home, title):
     record = saved(store)
     before = all_rows(home)
 
-    with pytest.raises(StoreError, match="with the title 'The Lantern Archivist'"):
-        store.save_novel(a_novel(title=title, source=source), 9, LATER)
+    with pytest.raises(StoreError) as caught:
+        store.save_novel(a_novel(title=title, source="other"), 9, LATER)
 
+    assert str(caught.value) == f"The library has {URL} from novelfull, not from other."
     assert all_rows(home) == before
     assert store.novel_at(URL) == record
 
@@ -1210,7 +1275,7 @@ def test_only_a_library_that_cannot_be_opened_or_read_is_called_unusable(store, 
     texts = []
     for call in (
         lambda: store.save_body(record.id, "/nowhere", "<p>x</p>", NOW),
-        lambda: store.save_novel(a_novel(title="The Lantern Keeper"), 3, NOW),
+        lambda: store.save_novel(a_novel(source="other"), 3, NOW),
     ):
         with pytest.raises(StoreError) as caught:
             call()
@@ -1222,10 +1287,7 @@ def test_only_a_library_that_cannot_be_opened_or_read_is_called_unusable(store, 
 
     assert texts == [
         f"The library has no chapter /nowhere of novel {record.id}.",
-        (
-            f"The library has {URL} with the title 'The Lantern Archivist' from"
-            " novelfull, not 'The Lantern Keeper' from novelfull."
-        ),
+        f"The library has {URL} from novelfull, not from other.",
         "The text 'lantern archivist' matches more than one novel in the library.",
     ]
     later = home.parent / "later"
