@@ -255,6 +255,21 @@ def test_usage_errors_return_2_and_make_no_request(argv, tmp_path, capsys, monke
     assert output.out == ""
 
 
+def test_an_address_that_the_tool_cannot_read_gets_the_text_for_an_unknown_site(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+
+    code = main(["http://[::1"])
+
+    assert code == 2
+    assert epub_files(tmp_path) == []
+    output = capsys.readouterr()
+    assert "error: No source supports http://[::1. Sources: novelfull." in output.err
+    assert "Traceback" not in output.err
+    assert output.out == ""
+
+
 def test_selection_past_the_last_chapter_returns_2_and_downloads_nothing(
     tmp_path, capsys
 ):

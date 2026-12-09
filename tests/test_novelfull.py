@@ -1,6 +1,11 @@
+import io
+
+import ebooklib
 import novelfull_pages as pages
 import pytest
+from ebooklib import epub
 
+from lightnovel_get.cli import main
 from lightnovel_get.fetch import NotFoundError
 from lightnovel_get.sources import (
     ParseError,
@@ -116,6 +121,79 @@ def test_page_without_a_title_is_a_parse_error():
         source.novel(pages.NOVEL_URL)
 
 
+UNREADABLE_CHAPTER_ADDRESS = "http://[x/ch1.html"
+
+
+def with_unreadable_chapter_address(html: str, number: int) -> str:
+    link = f'href="{pages.chapter_path(number)}"'
+    assert link in html
+    return html.replace(link, f'href="{UNREADABLE_CHAPTER_ADDRESS}"')
+
+
+def test_a_cover_address_that_cannot_be_read_is_kept_as_the_page_gives_it():
+    site = {
+        pages.NOVEL_URL: pages.novel_page(
+            first=1, last=3, cover='<img src="http://[x/c.jpg" alt="cover">'
+        )
+    }
+    source, _ = source_with(site)
+
+    novel = source.novel(pages.NOVEL_URL)
+
+    assert novel.cover_url == "http://[x/c.jpg"
+
+
+@pytest.mark.parametrize(("page", "number"), [(1, 2), (3, 105)])
+def test_a_chapter_address_that_cannot_be_read_on_the_novel_page_or_the_last_page_is_a_parse_error(
+    page, number
+):
+    site = pages.site(107)
+    site[pages.list_url(page)] = with_unreadable_chapter_address(
+        site[pages.list_url(page)], number
+    )
+    source, _ = source_with(site)
+
+    with pytest.raises(ParseError) as raised:
+        source.novel(pages.NOVEL_URL)
+
+    assert raised.value.url == pages.list_url(page)
+
+
+def test_a_chapter_address_that_cannot_be_read_on_a_middle_list_page_is_a_parse_error():
+    site = pages.site(107)
+    site[pages.list_url(2)] = with_unreadable_chapter_address(
+        site[pages.list_url(2)], 70
+    )
+    source, _ = source_with(site)
+    novel = source.novel(pages.NOVEL_URL)
+
+    with pytest.raises(ParseError) as raised:
+        list(source.chapters(novel, [51]))
+
+    assert raised.value.url == pages.list_url(2)
+
+
+@pytest.mark.parametrize(
+    "href",
+    [
+        f"/{pages.SLUG}.html?page={'9' * 5000}",
+        "http://[x/the-lantern-archivist.html?page=3",
+    ],
+)
+def test_a_last_page_link_that_cannot_be_read_is_a_parse_error(href):
+    html = pages.novel_page(first=1, last=50, last_page=3)
+    link = f'<li class="last"><a href="/{pages.SLUG}.html?page=3"'
+    assert link in html
+    site = {pages.NOVEL_URL: html.replace(link, f'<li class="last"><a href="{href}"')}
+    source, fetcher = source_with(site)
+
+    with pytest.raises(ParseError) as raised:
+        source.novel(pages.NOVEL_URL)
+
+    assert raised.value.url == pages.NOVEL_URL
+    assert fetcher.requests == [pages.NOVEL_URL]
+
+
 def test_chapters_requests_only_the_needed_list_pages_and_yields_in_order():
     source, fetcher = source_with(pages.site(107))
     novel = source.novel(pages.NOVEL_URL)
@@ -218,6 +296,8 @@ def test_chapter_number_past_the_list_page_is_a_parse_error():
         ("https://other.test/any.html", False),
         ("https://novels.test.evil.example/any.html", False),
         ("The Lantern Archivist", False),
+        ("http://[::1", False),
+        ("http://[x/any.html", False),
     ],
 )
 def test_matches_compares_the_host(url, expected):
@@ -252,3 +332,96 @@ def test_registry_finds_a_source_by_address_and_by_name():
         source_for("https://other.test/some-novel.html", sources)
     with pytest.raises(SourceError):
         source_named("nowhere", sources)
+
+
+SITE_COVER = (
+    '<img src="/uploads/thumbs/lantern-archivist.jpg" alt="The Lantern Archivist">'
+)
+
+
+def run_command(site: dict[str, str], *argv: str) -> tuple[int, FakeFetcher]:
+    """Run the command on the fake site. The command gets the cover with a real client, so the pages have no site cover."""
+    fetcher = FakeFetcher(
+        {url: html.replace(SITE_COVER, "") for url, html in site.items()}
+    )
+    code = main(
+        list(argv),
+        make_sources=lambda _: (NovelfullSource(fetcher, base_url=pages.BASE),),
+    )
+    return code, fetcher
+
+
+@pytest.fixture
+def no_terminal(monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+
+
+def test_command_writes_a_book_with_no_cover_for_a_cover_address_that_cannot_be_read(
+    tmp_path, capsys, no_terminal
+):
+    site = pages.site(3)
+    site[pages.NOVEL_URL] = pages.novel_page(
+        first=1, last=3, cover='<img src="http://[x/c.jpg" alt="cover">'
+    )
+
+    code, fetcher = run_command(site, pages.NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert "Warning: the book will have no cover. The request for http://[x/c.jpg " in (
+        capsys.readouterr().err
+    )
+    book = epub.read_epub(str(tmp_path / "The Lantern Archivist.epub"))
+    assert list(book.get_items_of_type(ebooklib.ITEM_COVER)) == []
+    assert fetcher.requests == [
+        pages.NOVEL_URL,
+        pages.NOVEL_URL,
+        *(pages.chapter_url(n) for n in (1, 2, 3)),
+    ]
+
+
+def test_command_saves_the_chapters_before_a_list_page_with_an_address_that_cannot_be_read(
+    tmp_path, capsys, no_terminal
+):
+    site = pages.site(107)
+    site[pages.list_url(2)] = with_unreadable_chapter_address(
+        site[pages.list_url(2)], 70
+    )
+
+    code, fetcher = run_command(site, pages.NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [
+        "The Lantern Archivist (1-50).epub"
+    ]
+    assert (
+        f"Chapter 51 stopped the run. The page {pages.list_url(2)} "
+        "does not have the expected layout: " in capsys.readouterr().err
+    )
+    assert fetcher.requests[-2:] == [pages.chapter_url(50), pages.list_url(2)]
+
+
+@pytest.mark.parametrize("fault", ["chapter address", "page number"])
+def test_command_shows_the_layout_text_for_a_novel_page_value_that_cannot_be_read(
+    tmp_path, capsys, no_terminal, fault
+):
+    site = pages.site(107)
+    if fault == "chapter address":
+        site[pages.NOVEL_URL] = with_unreadable_chapter_address(
+            site[pages.NOVEL_URL], 2
+        )
+    else:
+        link = f'<li class="last"><a href="/{pages.SLUG}.html?page=3"'
+        assert link in site[pages.NOVEL_URL]
+        site[pages.NOVEL_URL] = site[pages.NOVEL_URL].replace(
+            link, f'<li class="last"><a href="/{pages.SLUG}.html?page={"9" * 5000}"'
+        )
+
+    code, fetcher = run_command(site, pages.NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert list(tmp_path.iterdir()) == []
+    assert (
+        f"The page {pages.NOVEL_URL} does not have the expected layout: "
+        in capsys.readouterr().err
+    )
+    assert fetcher.requests == [pages.NOVEL_URL]

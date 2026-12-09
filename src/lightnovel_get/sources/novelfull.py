@@ -109,7 +109,7 @@ def parse_novel_page(html: str, url: str) -> NovelPage:
         genres=_row_links(rows.get("genre")),
         status=_row_value(rows.get("status")),
         description=_description(soup),
-        cover_url=urljoin(url, str(cover["src"])) if cover else None,
+        cover_url=_cover_url(str(cover["src"]), url) if cover else None,
         page_count=_page_count(soup, url),
         links=_chapter_links(soup, url),
     )
@@ -152,14 +152,25 @@ def _is_site_notice(div: Tag) -> bool:
     return div.find(True) is None and _SITE_NOTICE in div.get_text().casefold()
 
 
+def _cover_url(src: str, url: str) -> str:
+    # An address that urljoin cannot read goes to the client as the page gives it, and the client refuses it.
+    try:
+        return urljoin(url, src)
+    except ValueError:
+        return src
+
+
 def _chapter_links(soup: BeautifulSoup, url: str) -> tuple[ChapterLink, ...]:
-    links = tuple(
-        ChapterLink(
-            title=str(anchor.get("title") or "").strip() or _text(anchor),
-            url=urljoin(url, str(anchor["href"])),
+    try:
+        links = tuple(
+            ChapterLink(
+                title=str(anchor.get("title") or "").strip() or _text(anchor),
+                url=urljoin(url, str(anchor["href"])),
+            )
+            for anchor in soup.select("ul.list-chapter li a[href]")
         )
-        for anchor in soup.select("ul.list-chapter li a[href]")
-    )
+    except ValueError:
+        raise ParseError(url, "a chapter link has an address that the tool cannot read")
     if not links:
         raise ParseError(url, "no chapter links were found")
     return links
@@ -169,10 +180,13 @@ def _page_count(soup: BeautifulSoup, url: str) -> int:
     last = soup.select_one("li.last a[href]")
     if last is None:
         return 1
-    pages = parse_qs(urlsplit(str(last["href"])).query).get("page", [""])
-    if not pages[0].isascii() or not pages[0].isdigit() or int(pages[0]) < 1:
-        raise ParseError(url, "the link to the last list page has no page number")
-    return int(pages[0])
+    try:
+        pages = parse_qs(urlsplit(str(last["href"])).query).get("page", [""])
+        if pages[0].isascii() and pages[0].isdigit() and int(pages[0]) >= 1:
+            return int(pages[0])
+    except ValueError:
+        pass
+    raise ParseError(url, "the link to the last list page has no page number")
 
 
 def _info_rows(soup: BeautifulSoup) -> dict[str, Tag]:
@@ -219,4 +233,7 @@ def _list_url(novel_url: str, number: int) -> str:
 
 
 def _host(url: str) -> str:
-    return (urlsplit(url).hostname or "").removeprefix("www.")
+    try:
+        return (urlsplit(url).hostname or "").removeprefix("www.")
+    except ValueError:
+        return ""
