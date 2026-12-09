@@ -2513,3 +2513,91 @@ def test_the_target_of_a_redirect_in_a_text_has_no_control_character(
         assert type(raised.value) is RobotsError
         assert raised.value.reason == "could not be read: " + reason
         assert session.urls == ["http://novel.test/robots.txt"]
+
+
+DAY_NAME_ROWS = [
+    pytest.param(
+        f"{name}, {day} Dec 2026 08:00:00 GMT",
+        f"{name}, {day} Dec 2026 08:01:00 GMT",
+        id=name,
+    )
+    for name, day in [
+        ("Mon", "07"),
+        ("Tue", "08"),
+        ("Wed", "09"),
+        ("Thu", "10"),
+        ("Fri", "11"),
+        ("Sat", "12"),
+        ("Sun", "13"),
+    ]
+]
+MONTH_BORDER_ROWS = [
+    pytest.param(date, retry_after, id=f"{date[8:11]}-{retry_after[8:11]}")
+    for date, retry_after in [
+        ("Sat, 31 Jan 2026 23:59:30 GMT", "Sun, 01 Feb 2026 00:00:30 GMT"),
+        ("Sat, 28 Feb 2026 23:59:30 GMT", "Sun, 01 Mar 2026 00:00:30 GMT"),
+        ("Tue, 31 Mar 2026 23:59:30 GMT", "Wed, 01 Apr 2026 00:00:30 GMT"),
+        ("Thu, 30 Apr 2026 23:59:30 GMT", "Fri, 01 May 2026 00:00:30 GMT"),
+        ("Sun, 31 May 2026 23:59:30 GMT", "Mon, 01 Jun 2026 00:00:30 GMT"),
+        ("Tue, 30 Jun 2026 23:59:30 GMT", "Wed, 01 Jul 2026 00:00:30 GMT"),
+        ("Fri, 31 Jul 2026 23:59:30 GMT", "Sat, 01 Aug 2026 00:00:30 GMT"),
+        ("Mon, 31 Aug 2026 23:59:30 GMT", "Tue, 01 Sep 2026 00:00:30 GMT"),
+        ("Wed, 30 Sep 2026 23:59:30 GMT", "Thu, 01 Oct 2026 00:00:30 GMT"),
+        ("Sat, 31 Oct 2026 23:59:30 GMT", "Sun, 01 Nov 2026 00:00:30 GMT"),
+        ("Mon, 30 Nov 2026 23:59:30 GMT", "Tue, 01 Dec 2026 00:00:30 GMT"),
+        ("Thu, 31 Dec 2026 23:59:30 GMT", "Fri, 01 Jan 2027 00:00:30 GMT"),
+    ]
+]
+
+
+@pytest.mark.parametrize(("date", "retry_after"), DAY_NAME_ROWS + MONTH_BORDER_ROWS)
+def test_each_day_name_and_each_month_name_of_the_form_counts(date, retry_after):
+    headers = {"Retry-After": retry_after, "Date": date}
+
+    assert classify(503, headers, PAGE, PAGE, "") == Retry(60.0)
+
+
+ONE_CHANGE_CHARACTERS = [
+    " ",
+    chr(9),
+    chr(0xA0),
+    "0",
+    "9",
+    "A",
+    "a",
+    ",",
+    ":",
+    "-",
+    chr(0x0660),
+]
+
+
+def values_with_one_change(value: str) -> list[str]:
+    changed = []
+    for place, old in enumerate(value):
+        before, after = value[:place], value[place + 1 :]
+        changed += [before + new + after for new in ONE_CHANGE_CHARACTERS if new != old]
+        changed.append(before + after)
+    for place in range(len(value) + 1):
+        changed += [
+            value[:place] + new + value[place:] for new in ONE_CHANGE_CHARACTERS
+        ]
+    return changed
+
+
+def test_a_date_with_one_changed_character_counts_only_in_the_form_of_http():
+    values = values_with_one_change(D60)
+    wrong = []
+    dates = 0
+    for value in values:
+        wait = the_wait_to(value)
+        dates += wait is not None
+        expected = Retry(None if wait is None else max(0.0, wait))
+
+        got = classify(503, {"Retry-After": value, "Date": D0}, PAGE, PAGE, "")
+
+        if got != expected:
+            wrong.append((value, got, expected))
+    assert wrong == []
+    assert dates >= 15
+    assert len(values) - dates >= 500
