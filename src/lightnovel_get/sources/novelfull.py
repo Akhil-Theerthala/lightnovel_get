@@ -23,10 +23,7 @@ _NOT_SLUG = re.compile(r"[^a-z0-9]+")
 
 
 class _ContentOrTemplate(SoupStrainer):
-    """Keeps each content div and each template, with all that is in them.
-
-    select_one does not match an element in a template, so the parse needs the templates too.
-    """
+    """select_one does not match an element in a template, so the parse keeps the templates too."""
 
     def allow_tag_creation(
         self, nsprefix: str | None, name: str, attrs: Mapping[str, object] | None

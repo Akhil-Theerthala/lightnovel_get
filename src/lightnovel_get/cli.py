@@ -411,8 +411,6 @@ def _download(
 
 
 class _ChapterList:
-    """The chapter list as far as the run has read it. A number past its end has no chapter."""
-
     def __init__(self, toc: Toc) -> None:
         if isinstance(toc, Listed):
             toc = Paged(len(toc.refs), 1, toc.refs, toc.refs, lambda page: ())
