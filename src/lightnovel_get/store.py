@@ -65,7 +65,6 @@ def default_home() -> Path:
 @dataclass(frozen=True)
 class NovelRecord:
     id: int
-    # novel.cover_url is the address of the last cover that save_cover recorded.
     novel: Novel
     total: int
     book_path: Path | None
@@ -157,12 +156,10 @@ class Store:
 
     @contextmanager
     def _write(self) -> Iterator[None]:
-        # The connection has autocommit=True, so the sqlite3 module starts no
-        # transaction by itself. Each write starts with BEGIN IMMEDIATE, which takes
-        # the write lock before the first read: in WAL mode a transaction that reads
-        # first and writes later can fail at once with "database is locked", and
-        # busy_timeout does not wait in that case. COMMIT ends it, and each exception
-        # ends it with ROLLBACK.
+        # BEGIN IMMEDIATE takes the write lock before the first read. In WAL mode,
+        # a transaction that reads first and writes later can fail at once with
+        # "database is locked" (SQLITE_BUSY_SNAPSHOT), and busy_timeout does not
+        # wait in that case.
         with self._errors():
             self._db.execute("BEGIN IMMEDIATE")
             try:
@@ -373,8 +370,6 @@ class Store:
                 )
 
     def bodies(self, novel_id: int) -> Iterator[tuple[str, str]]:
-        # Each batch is read whole, so no read transaction stays open while the
-        # caller works between two items.
         last = 0
         while rows := self._rows(
             "SELECT seq, key, raw, sha256 FROM chapter"

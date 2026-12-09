@@ -10,6 +10,7 @@ import time
 import warnings
 import zlib
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -98,10 +99,15 @@ def read_bodies(store: Store, novel_id: int) -> list[tuple[str, str]]:
     return items
 
 
-def connect(home: Path) -> sqlite3.Connection:
+@contextmanager
+def connect(home: Path) -> Iterator[sqlite3.Connection]:
     path = home / "library.sqlite3"
     assert path.is_file(), f"no library file at {path}"
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, autocommit=True)
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, autocommit=True)
+    try:
+        yield db
+    finally:
+        db.close()
 
 
 def chapter_rows(home: Path, novel_id: int) -> list[tuple[object, ...]]:
@@ -110,7 +116,6 @@ def chapter_rows(home: Path, novel_id: int) -> list[tuple[object, ...]]:
             f"SELECT {CHAPTER_COLUMNS} FROM chapter WHERE novel_id = ? ORDER BY seq",
             (novel_id,),
         ).fetchall()
-    db.close()
     return rows
 
 
@@ -120,15 +125,11 @@ def all_rows(home: Path) -> dict[str, list[tuple[object, ...]]]:
             table: db.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall()
             for table in ("novel", "alias", "chapter")
         }
-    db.close()
     return tables
 
 
 def positions(home: Path, novel_id: int) -> dict[str, tuple[int, int | None, str]]:
-    return {
-        str(row[0]): (int(str(row[1])), row[2], str(row[5]))
-        for row in chapter_rows(home, novel_id)
-    }
+    return {row[0]: (row[1], row[2], row[5]) for row in chapter_rows(home, novel_id)}
 
 
 def saved(store: Store, count: int = 3) -> NovelRecord:
@@ -153,7 +154,6 @@ def test_open_makes_the_home_and_a_library_of_version_1_in_wal_mode(home):
     with connect(home) as db:
         assert db.execute("PRAGMA user_version").fetchall() == [(1,)]
         assert db.execute("PRAGMA journal_mode").fetchall() == [("wal",)]
-    db.close()
 
 
 def test_the_tables_have_the_columns_of_the_plan(store, home):
@@ -162,7 +162,6 @@ def test_the_tables_have_the_columns_of_the_plan(store, home):
             table: [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
             for table in ("novel", "alias", "chapter")
         }
-    db.close()
 
     assert columns == {
         "novel": [
@@ -271,7 +270,6 @@ def test_save_novel_again_changes_the_total_the_time_and_the_details(store, home
         assert db.execute(
             "SELECT count(*), total, checked_at FROM novel"
         ).fetchall() == [(1, 130, "2026-12-02T18:05:07+00:00")]
-    db.close()
 
 
 def test_a_time_is_stored_in_utc_and_read_back_as_the_same_instant(store, home):
@@ -293,7 +291,6 @@ def test_a_time_is_stored_in_utc_and_read_back_as_the_same_instant(store, home):
         assert db.execute("SELECT fetched_at FROM chapter").fetchall() == [
             ("2026-12-01T09:30:00+00:00",)
         ]
-    db.close()
 
 
 @pytest.mark.parametrize("call", ["save_novel", "save_body"])
@@ -657,7 +654,6 @@ def test_forget_removes_the_chapters_and_the_aliases(store, home):
             (other.id,)
         ]
         assert db.execute("SELECT * FROM alias").fetchall() == [("dust book", other.id)]
-    db.close()
     assert store.novels() == [other]
 
 
@@ -705,7 +701,6 @@ def test_remember_writes_the_text_in_its_plain_form(store, home):
         assert db.execute("SELECT * FROM alias").fetchall() == [
             ("lantern book", record.id)
         ]
-    db.close()
 
 
 def test_remember_moves_a_text_to_the_novel_of_the_last_choice(store):
@@ -753,7 +748,6 @@ def test_a_text_with_no_words_matches_nothing_and_is_not_remembered(store, home,
     assert store.novel_for(text) is None
     with connect(home) as db:
         assert db.execute("SELECT count(*) FROM alias").fetchall() == [(0,)]
-    db.close()
 
 
 def test_a_failed_cover_is_asked_again_only_for_a_new_address(store):
@@ -1052,7 +1046,6 @@ def done_count(home: Path) -> int:
         with connect(home) as db:
             count = db.execute("SELECT count(*) FROM chapter WHERE state = 'done'")
             value = int(count.fetchall()[0][0])
-        db.close()
     except sqlite3.OperationalError:
         return 0
     return value
@@ -1094,7 +1087,6 @@ def test_a_kill_during_many_writes_leaves_each_done_row_with_its_text(home):
         rows = db.execute(
             "SELECT key, state, raw, sha256 FROM chapter ORDER BY seq"
         ).fetchall()
-    db.close()
     done = [row for row in rows if row[1] == "done"]
     assert 50 <= len(done) < count
     assert len(rows) == count
@@ -1194,4 +1186,3 @@ def test_two_processes_that_open_a_new_home_at_once_both_succeed(tmp_path):
         with connect(home) as db:
             assert db.execute("PRAGMA user_version").fetchall() == [(1,)]
             assert db.execute("PRAGMA journal_mode").fetchall() == [("wal",)]
-        db.close()
