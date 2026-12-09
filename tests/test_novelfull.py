@@ -292,6 +292,41 @@ def test_a_last_page_link_that_cannot_be_read_is_a_parse_error(href):
     assert fetcher.requests == [pages.NOVEL_URL]
 
 
+def with_last_page_number(number: str) -> dict[str, str]:
+    html = pages.novel_page(first=1, last=50, last_page=3)
+    link = f'<li class="last"><a href="/{pages.SLUG}.html?page=3"'
+    assert link in html
+    last = f'<li class="last"><a href="/{pages.SLUG}.html?page={number}"'
+    return {pages.NOVEL_URL: html.replace(link, last)}
+
+
+@pytest.mark.parametrize("number", ["10001", "99999999", "9" * 30])
+def test_a_last_page_number_above_the_limit_is_a_parse_error(number):
+    source, fetcher = source_with(with_last_page_number(number))
+
+    with pytest.raises(ParseError) as raised:
+        source.novel(pages.NOVEL_URL)
+
+    assert raised.value.url == pages.NOVEL_URL
+    assert raised.value.reason == (
+        "the link to the last list page has a page number above 10000"
+    )
+    assert fetcher.requests == [pages.NOVEL_URL]
+
+
+def test_a_last_page_number_of_10000_is_read():
+    site = with_last_page_number("10000")
+    last_url = f"{pages.NOVEL_URL}?page=10000"
+    site[last_url] = pages.novel_page(first=499951, last=499953, page=3, last_page=3)
+    source, fetcher = source_with(site)
+
+    _, toc = source.novel(pages.NOVEL_URL)
+
+    assert isinstance(toc, Paged)
+    assert toc.page_count == 10000
+    assert fetcher.requests == [pages.NOVEL_URL, last_url]
+
+
 def test_read_page_requests_one_list_page():
     source, fetcher = source_with(pages.site(107))
     _, toc = source.novel(pages.NOVEL_URL)
@@ -562,7 +597,7 @@ def test_command_saves_the_chapters_before_a_list_page_with_an_address_that_cann
     assert fetcher.requests[-2:] == [pages.chapter_url(50), pages.list_url(2)]
 
 
-@pytest.mark.parametrize("fault", ["chapter address", "page number"])
+@pytest.mark.parametrize("fault", ["chapter address", "9" * 5000, "99999999"])
 def test_command_shows_the_layout_text_for_a_novel_page_value_that_cannot_be_read(
     tmp_path, capsys, no_terminal, fault
 ):
@@ -575,7 +610,7 @@ def test_command_shows_the_layout_text_for_a_novel_page_value_that_cannot_be_rea
         link = f'<li class="last"><a href="/{pages.SLUG}.html?page=3"'
         assert link in site[pages.NOVEL_URL]
         site[pages.NOVEL_URL] = site[pages.NOVEL_URL].replace(
-            link, f'<li class="last"><a href="/{pages.SLUG}.html?page={"9" * 5000}"'
+            link, f'<li class="last"><a href="/{pages.SLUG}.html?page={fault}"'
         )
 
     code, fetcher = run_command(site, pages.NOVEL_URL, "-o", str(tmp_path))

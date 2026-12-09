@@ -13,6 +13,7 @@ from lightnovel_get.model import ChapterRef, Novel, Paged
 from lightnovel_get.sources import ParseError
 
 PAGE_SIZE = 50
+MAX_LIST_PAGES = 10000
 
 _REMOVED_TAGS = ("script", "style", "ins", "iframe", "noscript", "img")
 _SITE_NOTICE = "report chapter"
@@ -195,12 +196,18 @@ def _page_count(soup: BeautifulSoup, url: str) -> int:
     if last is None:
         return 1
     try:
-        pages = parse_qs(urlsplit(str(last["href"])).query).get("page", [""])
-        if pages[0].isascii() and pages[0].isdigit() and int(pages[0]) >= 1:
-            return int(pages[0])
+        page = parse_qs(urlsplit(str(last["href"])).query).get("page", [""])[0]
     except ValueError:
-        pass
-    raise ParseError(url, "the link to the last list page has no page number")
+        page = ""
+    digits = page.lstrip("0") if page.isascii() and page.isdigit() else ""
+    if not digits:
+        raise ParseError(url, "the link to the last list page has no page number")
+    if len(digits) > len(str(MAX_LIST_PAGES)) or int(digits) > MAX_LIST_PAGES:
+        raise ParseError(
+            url,
+            f"the link to the last list page has a page number above {MAX_LIST_PAGES}",
+        )
+    return int(digits)
 
 
 def _info_rows(soup: BeautifulSoup) -> dict[str, Tag]:
