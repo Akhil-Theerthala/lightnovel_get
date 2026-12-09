@@ -113,7 +113,7 @@ def _run(
         return _usage_error(parser, err, str(error))
 
     try:
-        with out.status(Text(f"Loading {url}")):
+        with out.status(Text(_printable(f"Loading {url}"))):
             novel = source.novel(url)
     except (FetchError, SourceError) as error:
         _say(err, _explain(error), style="red")
@@ -136,7 +136,7 @@ def _run(
     output = Path(args.output) if args.output is not None else Path()
     target = _target(output, novel, numbers, numbers)
     if interactive and target.exists():
-        question = Text(f"{target} exists. Overwrite it?")
+        question = Text(_printable(f"{target} exists. Overwrite it?"))
         if not Confirm.ask(question, default=False, console=out):
             _say(out, "Nothing was saved.")
             return 1
@@ -264,9 +264,12 @@ def _novel_panel(novel: Novel) -> Panel:
         ("Chapters", str(novel.chapter_count)),
         ("Source", f"{novel.source} ({novel.url})"),
     ):
-        facts.add_row(label, Text(value or "not given"))
+        facts.add_row(label, Text(_printable(value or "not given")))
     return Panel(
-        facts, title=Text(novel.title, style="bold"), title_align="left", expand=False
+        facts,
+        title=Text(_printable(novel.title), style="bold"),
+        title_align="left",
+        expand=False,
     )
 
 
@@ -372,7 +375,9 @@ def _download(
         try:
             for chapter in source.chapters(novel, numbers):
                 done.append(chapter)
-                progress.update(task, advance=1, description=chapter.ref.title)
+                progress.update(
+                    task, advance=1, description=_printable(chapter.ref.title)
+                )
         except (FetchError, SourceError, KeyboardInterrupt) as stop:
             return done, stop
     return done, None
@@ -430,4 +435,11 @@ def _explain(error: FetchError | SourceError | Waiting) -> str:
 
 def _say(console: Console, message: str, style: str | None = None) -> None:
     # Text keeps brackets in titles and paths literal. soft_wrap keeps a path or a command on one line.
-    console.print(Text(message, style=style or ""), soft_wrap=True)
+    console.print(Text(_printable(message), style=style or ""), soft_wrap=True)
+
+
+def _printable(text: str) -> str:
+    return "".join(
+        character if character.isprintable() else "\N{REPLACEMENT CHARACTER}"
+        for character in text
+    )

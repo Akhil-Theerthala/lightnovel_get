@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import functools
 import io
+import re
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import ebooklib
 import pytest
 from ebooklib import epub
+from rich.console import Console
 from support import JPEG, Reply
 
 from lightnovel_get.cli import main
@@ -49,8 +51,10 @@ class FakeSource:
         *,
         novel_error: Exception | None = None,
         failures: dict[int, BaseException] | None = None,
+        titles: dict[int, str] | None = None,
     ) -> None:
         self._novel = novel or a_novel()
+        self._titles = titles or {}
         self._novel_error = novel_error
         self._failures = failures or {}
         self.novel_requests: list[str] = []
@@ -73,9 +77,8 @@ class FakeSource:
             self.chapter_requests.append(number)
             if number in self._failures:
                 raise self._failures[number]
-            ref = ChapterRef(
-                number, f"Chapter {number}: Gear {number}", f"{novel.url}/{number}"
-            )
+            title = self._titles.get(number, f"Chapter {number}: Gear {number}")
+            ref = ChapterRef(number, title, f"{novel.url}/{number}")
             yield Chapter(ref, f"<p>The clock struck {number}.</p>")
 
 
@@ -891,3 +894,122 @@ def test_terminal_overwrites_after_a_yes(tmp_path, type_answers):
 
     assert code == 0
     assert chapter_documents(target) == ["chapter-00001.xhtml"]
+
+
+ESC, BEL = chr(27), chr(7)
+NOT_PRINTABLE = (ESC, BEL, chr(0x9B), chr(0x202E), chr(0x2028))
+REPLACEMENT = chr(0xFFFD)
+
+
+@pytest.fixture
+def screen(monkeypatch):
+    """What the command writes to a terminal, from both of its consoles."""
+    terminal = io.StringIO()
+
+    def console(**options: object) -> Console:
+        options.pop("stderr", None)
+        return Console(
+            file=terminal, force_terminal=True, color_system=None, width=200, **options
+        )
+
+    monkeypatch.setattr("lightnovel_get.cli.Console", console)
+
+    def read() -> str:
+        text = terminal.getvalue()
+        assert text, "the command wrote nothing to the terminal"
+        # The console moves the cursor and clears lines for the progress bar with CSI sequences.
+        return re.sub(ESC + r"\[[0-9;?]*[A-Za-z]", "", text)
+
+    return read
+
+
+def test_a_character_that_is_not_printable_reaches_the_screen_as_a_replacement(
+    tmp_path, screen
+):
+    marks = "".join(NOT_PRINTABLE)
+    novel = a_novel(
+        title="Dust" + ESC + "]0;Brass" + BEL + marks,
+        authors=("Mira" + marks,),
+        genres=("Fantasy" + marks,),
+        status="Ongoing" + marks,
+        url=NOVEL_URL + marks,
+    )
+    failed_url = f"{NOVEL_URL}/3" + ESC + "]0;x" + BEL
+    source = FakeSource(
+        novel,
+        titles={2: "Gear 2" + marks},
+        failures={3: FetchError(failed_url, "HTTP 500")},
+    )
+
+    code = run(source, NOVEL_URL, "-c", "1-3", "-o", str(tmp_path))
+
+    shown = screen()
+    assert code == 1
+    for character in NOT_PRINTABLE:
+        assert character not in shown
+    replaced = REPLACEMENT * len(NOT_PRINTABLE)
+    for text in (
+        "Dust" + REPLACEMENT + "]0;Brass" + REPLACEMENT + replaced,
+        "Mira" + replaced,
+        "Fantasy" + replaced,
+        "Ongoing" + replaced,
+        NOVEL_URL + replaced,
+        "Gear 2" + replaced,
+        f"Chapter 3 stopped the run. The request for {NOVEL_URL}/3"
+        + REPLACEMENT
+        + "]0;x"
+        + REPLACEMENT
+        + " failed: HTTP 500.",
+    ):
+        assert text in shown
+
+
+def test_a_character_that_is_not_printable_in_the_overwrite_question_is_a_replacement(
+    tmp_path, screen, type_answers
+):
+    marks = chr(0x9B) + chr(0x202E)
+    target = tmp_path / f"Dust{marks}.epub"
+    target.write_bytes(b"old")
+    type_answers("n")
+
+    code = run(FakeSource(), NOVEL_URL, "-c", "1", "-o", str(target))
+
+    shown = screen()
+    assert code == 1
+    assert marks[0] not in shown and marks[1] not in shown
+    assert f"Dust{REPLACEMENT * 2}.epub exists. Overwrite it?" in shown
+
+
+def test_a_typed_address_with_a_character_that_is_not_printable_shows_a_replacement(
+    tmp_path, screen
+):
+    code = run(FakeSource(), "https://unknown.test/" + ESC + "]0;x" + BEL)
+
+    shown = screen()
+    assert code == 2
+    assert ESC not in shown and BEL not in shown
+    assert (
+        "No source supports https://unknown.test/" + REPLACEMENT + "]0;x" + REPLACEMENT
+        in shown
+    )
+
+
+def test_printable_text_reaches_the_screen_unchanged(tmp_path, screen):
+    novel = a_novel(title="Café [Brass] 夜灯", authors=("Mira Okonkwo-Vale", "夜灯"))
+    source = FakeSource(novel, titles={1: "Gear «1» — 夜"})
+
+    code = run(source, NOVEL_URL, "-c", "1", "-o", str(tmp_path))
+
+    shown = screen()
+    assert code == 0
+    assert REPLACEMENT not in shown
+    for text in (
+        "╭─ Café [Brass] 夜灯 ─",
+        "│ Author    Mira Okonkwo-Vale, 夜灯",
+        "│ Genres    Fantasy, Mystery",
+        "│ Chapters  12",
+        f"│ Source    fake ({NOVEL_URL})",
+        "Gear «1» — 夜",
+        f"Saved {tmp_path / 'Café [Brass] 夜灯 (1).epub'} (1 chapter, ",
+    ):
+        assert text in shown
