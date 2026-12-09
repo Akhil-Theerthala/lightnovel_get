@@ -17,6 +17,7 @@ import requests
 from support import FixtureServer, Reply
 from urllib3.exceptions import LocationParseError
 
+from lightnovel_get import __version__
 from lightnovel_get.fetch import (
     BlockedError,
     BotCheckError,
@@ -1978,6 +1979,24 @@ def test_an_interim_answer_for_the_target_of_a_robots_txt_redirect_stops_the_run
     ]
 
 
+@pytest.mark.parametrize(
+    ("statuses", "stop"),
+    [((404, 103, 200), FetchError), ((103, 404, 200), RobotsError)],
+)
+def test_the_request_after_an_interim_answer_keeps_the_interval(statuses, stop):
+    answers = [answer(status, b"page" if status == 200 else b"") for status in statuses]
+    fetcher, session = replaced(*answers, delay=2)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text("http://novel.test/a")
+    page = fetcher.text("http://novel.test/b")
+
+    assert type(raised.value) is stop
+    assert raised.value.reason.endswith(UNREADABLE_ANSWER)
+    assert page == "page"
+    assert session.clock.sleeps == [2.0, 2.0]
+
+
 EARLY_HINTS = b"HTTP/1.1 103 Early Hints\r\nLink: </s.css>; rel=preload\r\n\r\n"
 DISALLOW_ALL = b"User-agent: *\nDisallow: /\n"
 
@@ -1994,6 +2013,7 @@ def raw_answer(body: bytes, status: str = "200 OK", headers: str = "") -> bytes:
 class RawServer:
     def __init__(self, respond: Callable[[str], tuple[bytes, bytes]]) -> None:
         self.requests: list[tuple[int, str]] = []
+        self.headers: list[dict[str, str]] = []
         self._respond = respond
         self._lock = threading.Lock()
         self._listener = socket.create_server(("127.0.0.1", 0))
@@ -2017,9 +2037,10 @@ class RawServer:
         connection.settimeout(10)
         held = b""
         with connection:
-            for path in request_paths(connection):
+            for path, headers in requests_of(connection):
                 with self._lock:
                     self.requests.append((number, path))
+                    self.headers.append(headers)
                 now, later = self._respond(path)
                 connection.sendall(held + now)
                 held = later
@@ -2028,7 +2049,7 @@ class RawServer:
         self._listener.close()
 
 
-def request_paths(connection: socket.socket) -> Iterator[str]:
+def requests_of(connection: socket.socket) -> Iterator[tuple[str, dict[str, str]]]:
     buffer = b""
     while True:
         while b"\r\n\r\n" not in buffer:
@@ -2040,7 +2061,8 @@ def request_paths(connection: socket.socket) -> Iterator[str]:
                 return
             buffer += data
         head, _, buffer = buffer.partition(b"\r\n\r\n")
-        yield head.split(b" ")[1].decode("latin-1")
+        line, *fields = head.decode("latin-1").split("\r\n")
+        yield line.split(" ")[1], dict(field.split(": ", 1) for field in fields)
 
 
 @pytest.fixture
@@ -2153,6 +2175,34 @@ def test_the_tool_does_not_use_a_connection_again_after_an_interim_answer_for_a_
     assert [path for number, path in server.requests if number != first] == ["/second"]
 
 
+def test_the_request_after_an_interim_answer_is_a_request_of_the_tool(
+    raw_serve, tmp_path, monkeypatch
+):
+    netrc = tmp_path / "netrc"
+    netrc.write_text("machine 127.0.0.1 login reader password hidden\n")
+    monkeypatch.setenv("NETRC", str(netrc))
+
+    def respond(path: str) -> tuple[bytes, bytes]:
+        if path == "/robots.txt":
+            return raw_answer(b"", "404 Not Found"), b""
+        if path == "/first":
+            return interim(103), b""
+        return raw_answer(b"second"), b""
+
+    server = raw_serve(respond)
+    fetcher, _ = quiet_fetcher(delay=0, timeout=5)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(server.url + "/first")
+
+    assert raised.value.reason == UNREADABLE_ANSWER
+    assert fetcher.text(server.url + "/second") == "second"
+    assert [path for _, path in server.requests] == ["/robots.txt", "/first", "/second"]
+    second = server.headers[2]
+    assert second["User-Agent"] == f"lightnovel-get/{__version__}"
+    assert "Authorization" not in second
+
+
 @pytest.mark.parametrize(
     "content_type",
     [
@@ -2163,6 +2213,7 @@ def test_the_tool_does_not_use_a_connection_again_after_an_interim_answer_for_a_
         "text/charset-test",
         "text/html; charset*=utf-8''",
         "text/html; charset=",
+        "charset=gbk",
     ],
 )
 def test_a_content_type_with_no_charset_parameter_gives_the_page_as_utf_8(
@@ -2249,6 +2300,7 @@ def test_the_tool_and_the_client_read_the_same_charset_parameter():
         ("unicode_escape", b"a\\udc00b", "a\ufffdb"),
         ("unicode_escape", b"a\\udfffb", "a\ufffdb"),
         ("unicode_escape", b"a\\ue000b", "a\ue000b"),
+        ("unicode_escape", b"a" + b"\\ud800" + b"\\udc00" + b"b", "a\ufffd\ufffdb"),
     ],
 )
 def test_the_text_of_a_page_has_no_lone_surrogate(serve, charset, body, text):
