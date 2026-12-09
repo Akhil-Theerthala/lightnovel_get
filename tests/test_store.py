@@ -1062,6 +1062,56 @@ def test_a_novel_or_a_key_that_the_store_does_not_have_is_refused(store, home, c
 
 
 @pytest.mark.parametrize(
+    "call",
+    [
+        lambda store: store.remember(99, "some text"),
+        lambda store: store.sync_toc(99, {1: ref(1)}, complete=True),
+        lambda store: store.sync_toc(99, {1: ref(1)}, complete=False),
+        lambda store: store.sync_toc(99, {}, complete=True),
+        lambda store: store.sync_toc(99, {}, complete=False),
+    ],
+    ids=[
+        "D1 remember",
+        "D2 sync_toc complete",
+        "D2 sync_toc partial",
+        "D3 empty sync_toc complete",
+        "D3 empty sync_toc partial",
+    ],
+)
+def test_remember_and_sync_toc_refuse_a_novel_that_the_library_does_not_have(
+    store, home, call
+):
+    saved(store)
+    before = all_rows(home)
+
+    with pytest.raises(StoreError) as caught:
+        call(store)
+
+    assert str(caught.value) == "The library has no novel 99."
+    assert all_rows(home) == before
+
+
+def test_remember_with_no_words_for_a_novel_that_the_library_does_not_have(store, home):
+    saved(store)
+    before = all_rows(home)
+
+    store.remember(99, "!!!")
+
+    assert all_rows(home) == before
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_sync_toc_checks_the_list_before_the_novel(store, home, complete):
+    saved(store)
+    before = all_rows(home)
+
+    with pytest.raises(ValueError, match="two positions"):
+        store.sync_toc(99, {1: ref(1), 2: ref(1)}, complete=complete)
+
+    assert all_rows(home) == before
+
+
+@pytest.mark.parametrize(
     ("old", "new", "old_text_finds_it"),
     [
         pytest.param("Lantern Archivst", "Lantern Archivist", False, id="C1 spelling"),

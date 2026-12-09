@@ -185,6 +185,10 @@ class Store:
     def _missing(self, what: str) -> StoreError:
         return StoreError(self._path, f"The library has no {what}.")
 
+    def _require_novel(self, novel_id: int) -> None:
+        if not self._rows("SELECT 1 FROM novel WHERE id = ?", novel_id):
+            raise self._missing(f"novel {novel_id}")
+
     def novels(self) -> list[NovelRecord]:
         return [_record(row) for row in self._rows(f"{_NOVEL} ORDER BY id")]
 
@@ -212,6 +216,7 @@ class Store:
     def remember(self, novel_id: int, text: str) -> None:
         if plain := _plain(text):
             with self._write():
+                self._require_novel(novel_id)
                 self._db.execute(
                     "INSERT OR REPLACE INTO alias(text, novel_id) VALUES (?, ?)",
                     (plain, novel_id),
@@ -284,6 +289,7 @@ class Store:
         if len({ref.key for ref in placed.values()}) != len(placed):
             raise ValueError("The list has a chapter key at two positions.")
         with self._write():
+            self._require_novel(novel_id)
             stored: dict[str, tuple[int | None, State]] = {
                 key: (position, State(state))
                 for key, position, state in self._rows(
