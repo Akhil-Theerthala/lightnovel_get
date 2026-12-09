@@ -1937,11 +1937,14 @@ def test_an_interim_answer_for_robots_txt_stops_the_run(status):
     assert session.urls == ["http://novel.test/robots.txt"]
 
 
-def test_an_interim_answer_for_the_target_of_a_redirect_names_the_target():
+@pytest.mark.parametrize("host", ["other.test", "novel.test"])
+def test_an_interim_answer_for_the_target_of_a_redirect_names_the_target(host):
+    target = f"http://{host}/next"
+    rules = [answer(404)] if host != "novel.test" else []
     fetcher, session = replaced(
         answer(404),
-        answer(302, location="http://other.test/next"),
-        answer(404),
+        answer(302, location=target),
+        *rules,
         answer(103),
         answer(body=b"late"),
         delay=0,
@@ -1952,12 +1955,12 @@ def test_an_interim_answer_for_the_target_of_a_redirect_names_the_target():
 
     assert type(raised.value) is FetchError
     assert raised.value.reason == UNREADABLE_ANSWER
-    assert raised.value.url == "http://other.test/next"
+    assert raised.value.url == target
     assert session.urls == [
         "http://novel.test/robots.txt",
         "http://novel.test/page",
-        "http://other.test/robots.txt",
-        "http://other.test/next",
+        *([f"http://{host}/robots.txt"] if rules else []),
+        target,
     ]
 
 
