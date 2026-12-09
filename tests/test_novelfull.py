@@ -412,6 +412,24 @@ def test_a_last_page_number_of_10000_is_read():
     assert fetcher.requests == [pages.NOVEL_URL, last_url]
 
 
+@pytest.mark.parametrize("number", ["000003", "0" * 30 + "3"])
+def test_a_last_page_number_with_zeros_before_it_is_read(number):
+    site = pages.site(107)
+    link = f'<li class="last"><a href="/{pages.SLUG}.html?page=3"'
+    assert link in site[pages.NOVEL_URL]
+    site[pages.NOVEL_URL] = site[pages.NOVEL_URL].replace(
+        link, f'<li class="last"><a href="/{pages.SLUG}.html?page={number}"'
+    )
+    source, fetcher = source_with(site)
+
+    _, toc = source.novel(pages.NOVEL_URL)
+
+    assert isinstance(toc, Paged)
+    assert toc.page_count == 3
+    assert toc.last_page == chapter_refs(101, 107)
+    assert fetcher.requests == [pages.NOVEL_URL, pages.list_url(3)]
+
+
 def test_read_page_requests_one_list_page():
     source, fetcher = source_with(pages.site(107))
     _, toc = source.novel(pages.NOVEL_URL)
@@ -1074,9 +1092,25 @@ TEMPLATE_FIRST = (
 )
 
 
-def test_extract_chapter_skips_a_content_element_in_a_template():
-    assert extract_chapter(TEMPLATE_FIRST, pages.chapter_url(1)) == (
+TEMPLATE_WITH_ID_FIRST = TEMPLATE_FIRST.replace("<template>", '<template id="t">')
+NESTED_CONTENT = (
+    '<html><body><div id="chapter-content"><p>out</p>'
+    '<div id="chapter-content"><p>in</p></div></div></body></html>'
+)
+
+
+@pytest.mark.parametrize("html", [TEMPLATE_FIRST, TEMPLATE_WITH_ID_FIRST])
+def test_extract_chapter_skips_a_content_element_in_a_template(html):
+    assert html.count("<template") == 1
+    assert extract_chapter(html, pages.chapter_url(1)) == (
         '<div id="chapter-content"><p>real</p></div>'
+    )
+
+
+def test_extract_chapter_gives_the_outer_of_two_nested_content_elements():
+    assert extract_chapter(NESTED_CONTENT, pages.chapter_url(1)) == (
+        '<div id="chapter-content"><p>out</p>'
+        '<div id="chapter-content"><p>in</p></div></div>'
     )
 
 
@@ -1103,6 +1137,8 @@ CHAPTER_PAGES = [
     ),
     (pages.chapter_page([]), "ParseError: the chapter has no text"),
     (TEMPLATE_FIRST, "<p>real</p>"),
+    (TEMPLATE_WITH_ID_FIRST, "<p>real</p>"),
+    (NESTED_CONTENT, "<p>out</p><div><p>in</p></div>"),
     (
         pages.chapter_page(["Lost text."], content_id="something-else"),
         "ParseError: the chapter content was not found",

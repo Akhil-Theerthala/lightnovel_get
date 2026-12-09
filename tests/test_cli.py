@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import io
+import re
 from pathlib import Path
 
 import ebooklib
@@ -1042,11 +1043,12 @@ NOT_PRINTABLE = (
     chr(0xAD),
 )
 REPLACEMENT = chr(0xFFFD)
-RICH_CONTROLS = (ESC + "[?25l", ESC + "[?25h", ESC + "[2K", ESC + "[1A")
+RICH_CONTROLS = re.compile(r"(?:^|(?<=[\r\n]))(?:\x1b\[(?:\?25[lh]|2K|1A)|\r)+")
 
 
 def each_escape_is_from_rich(shown: str) -> bool:
-    return shown.count(ESC) == sum(shown.count(control) for control in RICH_CONTROLS)
+    """Rich writes its controls at the start of a line or after a carriage return."""
+    return ESC not in RICH_CONTROLS.sub("", shown)
 
 
 @pytest.fixture
@@ -1120,6 +1122,50 @@ def test_a_character_that_is_not_printable_reaches_the_screen_as_a_replacement(
         assert text in shown
 
 
+CONTROL_TAILS = ("[0m", "[2K", "[?25l", "[?25h", "[1A")
+TAILS = "".join(ESC + tail for tail in CONTROL_TAILS)
+REPLACED_TAILS = "".join(REPLACEMENT + tail for tail in CONTROL_TAILS)
+
+
+def test_an_escape_before_a_sequence_that_rich_writes_is_a_replacement(
+    tmp_path, screen
+):
+    novel = a_novel(
+        title="Dust" + TAILS + "Brass",
+        authors=("Mira" + TAILS + "Vale",),
+        genres=("Fantasy" + TAILS + "Lore",),
+        status="Ongoing" + TAILS + "Now",
+        url=NOVEL_URL + TAILS + "/x",
+    )
+    failed_url = f"{NOVEL_URL}/3" + TAILS + "/y"
+    source = FakeSource(
+        novel,
+        titles={2: "Gear" + TAILS + "Two"},
+        failures={3: FetchError(failed_url, "HTTP 500")},
+    )
+
+    code = run(
+        source, f"{NOVEL_URL}/typed" + TAILS + "/z", "-c", "1-3", "-o", str(tmp_path)
+    )
+
+    shown = screen()
+    assert code == 1
+    for text in (
+        f"Loading {NOVEL_URL}/typed" + REPLACED_TAILS + "/z",
+        "Dust" + REPLACED_TAILS + "Brass",
+        "Mira" + REPLACED_TAILS + "Vale",
+        "Fantasy" + REPLACED_TAILS + "Lore",
+        "Ongoing" + REPLACED_TAILS + "Now",
+        NOVEL_URL + REPLACED_TAILS + "/x",
+        "Gear" + REPLACED_TAILS + "Two",
+        f"Chapter 3 stopped the run. The request for {NOVEL_URL}/3"
+        + REPLACED_TAILS
+        + "/y failed: HTTP 500.",
+    ):
+        assert text in shown
+    assert each_escape_is_from_rich(shown)
+
+
 def test_a_character_that_is_not_printable_in_the_overwrite_question_is_a_replacement(
     tmp_path, screen, type_answers
 ):
@@ -1134,6 +1180,28 @@ def test_a_character_that_is_not_printable_in_the_overwrite_question_is_a_replac
     assert code == 1
     assert marks[0] not in shown and marks[1] not in shown
     assert f"Dust{REPLACEMENT * 2}.epub exists. Overwrite it?" in shown
+
+
+def test_a_character_that_is_not_printable_in_a_chapters_answer_is_a_replacement(
+    tmp_path, screen, type_answers
+):
+    marks = "".join(NOT_PRINTABLE)
+    type_answers("9" + marks + "9", "1")
+
+    code = run(FakeSource(), NOVEL_URL, "-o", str(tmp_path))
+
+    shown = screen()
+    assert code == 0
+    assert epub_files(tmp_path) == ["Dust and Brass (1).epub"]
+    for character in NOT_PRINTABLE[1:]:
+        assert character not in shown
+    lines = [line for line in shown.split("\n") if "is not a chapter number" in line]
+    assert len(lines) == 1
+    assert ESC not in lines[0]
+    assert lines[0].endswith(
+        f"'9{REPLACEMENT * len(NOT_PRINTABLE)}9' is not a chapter number or a range. "
+        "Use all, or a list such as 1-50, 60, 100-, -20."
+    )
 
 
 def test_a_typed_address_with_a_character_that_is_not_printable_shows_a_replacement(
@@ -1177,6 +1245,14 @@ def argument_error(capsysbinary, monkeypatch, *argv: str) -> bytes:
         ),
         (["x", "--bad" + ESC + "ZC"], f"unrecognized arguments: --bad{REPLACEMENT}ZC"),
         (["x", "--bad\nZD"], f"unrecognized arguments: --bad{REPLACEMENT}ZD"),
+        (
+            ["x", "--delay", "ZE" + "".join(NOT_PRINTABLE) + "ZF"],
+            f"argument --delay: 'ZE{REPLACEMENT * len(NOT_PRINTABLE)}ZF' is not a number",
+        ),
+        (
+            ["x", "--bad" + "".join(NOT_PRINTABLE) + "ZG"],
+            f"unrecognized arguments: --bad{REPLACEMENT * len(NOT_PRINTABLE)}ZG",
+        ),
     ],
 )
 def test_an_argument_error_shows_a_replacement_for_a_character_that_is_not_printable(
