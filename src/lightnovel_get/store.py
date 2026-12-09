@@ -512,7 +512,7 @@ def _stamp(now: datetime) -> str:
 
 def _plain(text: str) -> str:
     words = "".join(
-        " " if unicodedata.category(char).startswith("P") else char
+        " " if unicodedata.category(char).startswith(("P", "S")) else char
         for char in text.lower()
     ).split()
     if words and words[0] in _ARTICLES:

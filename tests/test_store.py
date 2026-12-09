@@ -5,6 +5,7 @@ import os
 import random
 import signal
 import sqlite3
+import string
 import subprocess
 import sys
 import time
@@ -905,6 +906,60 @@ def test_novel_for_matches_the_title_and_a_remembered_text(store, text):
     assert store.novel_for("ARCHIVIST'S LAMP.") == record
     assert store.novel_for("lantern") is None
     assert store.novel_for("the archivist lamp book") is None
+
+
+LANTERN = "The Lantern Archivist"
+CAFE_WITH_A_MARK = "Café Lantern"
+
+
+@pytest.mark.parametrize(
+    ("text", "title"),
+    [
+        pytest.param(
+            "shinka no mi shiranai uchi ni",
+            "Shinka no Mi ~Shiranai Uchi ni~",
+            id="a title with tildes",
+        ),
+        pytest.param("Lantern~Archivist", LANTERN, id="a tilde between two words"),
+        pytest.param(
+            "lantern + archivist™", LANTERN, id="a plus sign and a trade mark sign"
+        ),
+        *(
+            pytest.param(
+                f"lantern{char}archivist", LANTERN, id=f"string.punctuation {char}"
+            )
+            for char in string.punctuation
+        ),
+        pytest.param("lantern book", LANTERN, id="a remembered text with a tilde"),
+        pytest.param("lantern-archivist", LANTERN, id="a hyphen"),
+        pytest.param("LANTERN  ARCHIVIST!", LANTERN, id="capitals and an exclamation"),
+        pytest.param("Cafe Lantern", "Cafe Lantern", id="a title with no mark"),
+        pytest.param(CAFE_WITH_A_MARK, CAFE_WITH_A_MARK, id="a title with a mark"),
+        pytest.param("lantern 2", "Lantern 2", id="a digit"),
+    ],
+)
+def test_the_text_rule_takes_punctuation_and_symbols_as_spaces_and_keeps_marks_and_digits(
+    store, text, title
+):
+    titles = (
+        "Shinka no Mi ~Shiranai Uchi ni~",
+        LANTERN,
+        "Cafe Lantern",
+        CAFE_WITH_A_MARK,
+        "Lantern 1",
+        "Lantern 2",
+    )
+    for n, saved_title in enumerate(titles):
+        record = store.save_novel(
+            a_novel(saved_title, f"https://novels.test/{n}.html"), 3, NOW
+        )
+        if saved_title == LANTERN:
+            store.remember(record.id, "Lantern~Book")
+
+    found = store.novel_for(text)
+
+    assert found is not None
+    assert found.novel.title == title
 
 
 def test_remember_writes_the_text_in_its_plain_form(store, home):
