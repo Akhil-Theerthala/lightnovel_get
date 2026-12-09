@@ -164,6 +164,7 @@ def test_chapter_key_is_the_address_path():
         "http://novels.test/the-lantern-archivist.html",
         "https://www.novels.test/the-lantern-archivist.html",
         "http://WWW.Novels.Test/the-lantern-archivist.html#top",
+        "https://novels.test:8443/the-lantern-archivist.html",
     ],
 )
 def test_novel_url_is_canonical(typed):
@@ -176,6 +177,61 @@ def test_novel_url_is_canonical(typed):
         "https://novels.test/the-lantern-archivist.html",
         "https://novels.test/the-lantern-archivist.html?page=2",
     ]
+
+
+class RecordingSession:
+    def __init__(self) -> None:
+        self.urls: list[str] = []
+
+    def get(self, url: str, timeout: float, allow_redirects: bool) -> object:
+        self.urls.append(url)
+        raise AssertionError(f"the command requested {url}")
+
+    def close(self) -> None:
+        pass
+
+
+LOCAL_SITE = "http://127.0.0.1:8123"
+TYPED_PATH = "/the-lantern-archivist.html"
+UNREADABLE = "the tool cannot read the address"
+
+
+@pytest.mark.parametrize(
+    ("base", "typed", "reason"),
+    [
+        (LOCAL_SITE, f"http://127.0.0.1:abc{TYPED_PATH}", UNREADABLE),
+        (LOCAL_SITE, f"http://127.0.0.1:99999{TYPED_PATH}", UNREADABLE),
+        (LOCAL_SITE, f"http://127.0.0.1:{'7' * 5000}{TYPED_PATH}", UNREADABLE),
+        (
+            LOCAL_SITE,
+            f"http://user:pw@127.0.0.1:8123{TYPED_PATH}",
+            "the address has a user name or a password",
+        ),
+        (
+            LOCAL_SITE,
+            f"ftp://127.0.0.1:8123{TYPED_PATH}",
+            "the address does not start with http:// or https://",
+        ),
+        (None, "https://novelfull.com:abc/x.html", UNREADABLE),
+    ],
+)
+def test_a_typed_address_that_the_fetch_client_refuses_is_refused_with_no_request(
+    tmp_path, capsys, no_terminal, base, typed, reason
+):
+    session = RecordingSession()
+
+    def make_sources(fetcher):
+        fetcher._session = session
+        if base is None:
+            return (NovelfullSource(fetcher),)
+        return (NovelfullSource(fetcher, base_url=base),)
+
+    code = main([typed, "-o", str(tmp_path)], make_sources=make_sources)
+
+    assert code == 1
+    assert capsys.readouterr().err == f"The request for {typed} failed: {reason}.\n"
+    assert session.urls == []
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_novel_address_with_a_query_is_normalized():

@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from bs4 import BeautifulSoup, Comment, Tag
 from bs4.filter import SoupStrainer
 
-from lightnovel_get.fetch import Fetcher
+from lightnovel_get.fetch import Fetcher, same_origin
 from lightnovel_get.model import ChapterRef, Novel, Paged
 from lightnovel_get.sources import ParseError
 
@@ -107,11 +107,11 @@ class NovelfullSource:
         return fragment
 
     def _canonical(self, url: str) -> str:
+        typed = urlsplit(url)._replace(query="", fragment="")
+        # Raises the FetchError of the fetch client for an address that it refuses.
+        same_origin(typed.geturl(), self._base_url)
         base = urlsplit(self._base_url)
-        parts = urlsplit(url)._replace(
-            scheme=base.scheme, netloc=base.netloc, query="", fragment=""
-        )
-        return parts.geturl()
+        return typed._replace(scheme=base.scheme, netloc=base.netloc).geturl()
 
     def _read_page(self, novel_url: str, number: int) -> tuple[ChapterRef, ...]:
         url = _list_url(novel_url, number)
