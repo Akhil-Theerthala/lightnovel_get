@@ -2063,7 +2063,9 @@ def test_the_tool_does_not_use_a_connection_again_after_an_interim_answer(
 
     assert raised.value.reason == "could not be read: " + UNREADABLE_ANSWER
     first = server.requests[0][0]
-    assert server.requests[0] == (first, "/robots.txt")
+    assert [path for number, path in server.requests if number == first] == [
+        "/robots.txt"
+    ]
     assert [path for number, path in server.requests if number != first] == [
         "/robots.txt",
         "/page",
