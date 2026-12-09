@@ -1,3 +1,4 @@
+import gc
 import hashlib
 import os
 import signal
@@ -5,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import warnings
 import zlib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, timezone
@@ -896,6 +898,43 @@ def test_a_stored_text_that_does_not_expand_or_agree_is_refused(store, home, dam
         next(bodies)
 
     assert all_rows(home) == before
+
+
+def test_a_failed_write_leaves_no_part_and_the_store_still_works(store, home):
+    record = saved(store, 3)
+    before = all_rows(home)
+    broken = ChapterRef(key(9), ref(9).url, None)
+
+    with pytest.raises(StoreError, match="NOT NULL"):
+        store.sync_toc(record.id, {1: ref(3), 2: ref(1), 3: broken}, complete=True)
+    store.save_body(record.id, key(1), body(1), NOW)
+
+    after = all_rows(home)
+    assert after["novel"] == before["novel"]
+    assert [row[:4] for row in chapter_rows(home, record.id)] == [
+        (key(1), 1, 1, "Chapter 1"),
+        (key(2), 2, 2, "Chapter 2"),
+        (key(3), 3, 3, "Chapter 3"),
+    ]
+    assert [row[5] for row in chapter_rows(home, record.id)] == [
+        "done",
+        "pending",
+        "pending",
+    ]
+
+
+def test_a_refused_open_closes_its_connection(home):
+    plain_database(home, "CREATE TABLE notes(text TEXT)")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            Store.open(home)
+        except StoreError:
+            pass
+        gc.collect()
+
+    assert [str(w.message) for w in caught if w.category is ResourceWarning] == []
 
 
 def test_a_home_that_is_a_file_is_refused(home):
