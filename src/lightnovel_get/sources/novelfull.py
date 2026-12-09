@@ -129,7 +129,12 @@ class NovelfullSource:
 
     def _read_page(self, novel_url: str, number: int) -> tuple[ChapterRef, ...]:
         url = _list_url(novel_url, number)
-        return parse_chapter_links(self._fetcher.text(url), url)
+        links = parse_chapter_links(self._fetcher.text(url), url)
+        if len(links) > PAGE_SIZE:
+            raise ParseError(
+                url, f"the list page has {len(links)} chapters, more than {PAGE_SIZE}"
+            )
+        return links
 
 
 def parse_novel_page(html: str, url: str) -> NovelPage:

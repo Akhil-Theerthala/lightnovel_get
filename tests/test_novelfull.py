@@ -424,6 +424,73 @@ def test_read_page_requests_one_list_page():
     assert fetcher.requests == [pages.list_url(2)]
 
 
+def with_added_links(site: dict[str, str], page: int, paths: list[str]) -> None:
+    html = site[pages.list_url(page)]
+    end = html.index("</ul>", html.index('<ul class="list-chapter">'))
+    items = "".join(
+        f'<li><a href="{path}" title="Added">Added</a></li>' for path in paths
+    )
+    site[pages.list_url(page)] = html[:end] + items + html[end:]
+
+
+def added_chapters(count: int) -> list[str]:
+    return [f"/{pages.SLUG}/added-{n}.html" for n in range(1, count + 1)]
+
+
+@pytest.mark.parametrize(
+    ("added", "links"),
+    [
+        (added_chapters(1), 51),
+        (added_chapters(10), 60),
+        (added_chapters(60), 110),
+        ([pages.chapter_path(60)], 51),
+    ],
+)
+def test_a_middle_list_page_with_more_links_than_the_page_size_is_a_parse_error(
+    added, links
+):
+    site = pages.site(120)
+    with_added_links(site, 2, added)
+    source, fetcher = source_with(site)
+    _, toc = source.novel(pages.NOVEL_URL)
+    assert isinstance(toc, Paged)
+
+    with pytest.raises(ParseError) as raised:
+        toc.read_page(2)
+
+    assert raised.value.url == pages.list_url(2)
+    assert raised.value.reason == f"the list page has {links} chapters, more than 50"
+    assert fetcher.requests == [pages.list_url(1), pages.list_url(3), pages.list_url(2)]
+
+
+def test_a_last_list_page_with_more_links_than_the_page_size_is_a_parse_error():
+    site = pages.site(120)
+    with_added_links(site, 3, added_chapters(31))
+    source, fetcher = source_with(site)
+
+    with pytest.raises(ParseError) as raised:
+        source.novel(pages.NOVEL_URL)
+
+    assert raised.value.url == pages.list_url(3)
+    assert raised.value.reason == "the list page has 51 chapters, more than 50"
+    assert fetcher.requests == [pages.list_url(1), pages.list_url(3)]
+
+
+@pytest.mark.parametrize("links", [49, 51])
+def test_a_first_list_page_with_a_link_count_other_than_the_page_size_is_a_parse_error(
+    links,
+):
+    site = {pages.NOVEL_URL: pages.novel_page(first=1, last=links, last_page=3)}
+    source, fetcher = source_with(site)
+
+    with pytest.raises(ParseError) as raised:
+        source.novel(pages.NOVEL_URL)
+
+    assert raised.value.url == pages.NOVEL_URL
+    assert raised.value.reason == f"the first list page has {links} chapters, not 50"
+    assert fetcher.requests == [pages.NOVEL_URL]
+
+
 def test_novel_requests_no_middle_list_page_and_no_chapter():
     source, fetcher = source_with(pages.site(170))
 
@@ -883,6 +950,122 @@ def test_a_file_name_of_the_output_is_kept_when_the_list_ends_before_the_count(
         .out.splitlines()[-1]
         .startswith(f"Saved {target} (119 chapters, ")
     )
+
+
+@pytest.mark.parametrize(
+    ("count", "added", "links", "list_pages"),
+    [(120, 1, 51, [1, 3, 2]), (200, 10, 60, [1, 4, 2]), (200, 60, 110, [1, 4, 2])],
+)
+def test_a_run_of_all_chapters_stops_at_a_list_page_with_more_links_than_the_page_size(
+    tmp_path, capsys, no_terminal, count, added, links, list_pages
+):
+    site = pages.site(count)
+    with_added_links(site, 2, added_chapters(added))
+
+    code, fetcher = run_command(site, pages.NOVEL_URL, "-c", "all", "-o", str(tmp_path))
+
+    assert code == 1
+    book = tmp_path / "The Lantern Archivist (1-50).epub"
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [book.name]
+    assert chapter_documents(book) == [f"chapter-{n:05d}.xhtml" for n in range(1, 51)]
+    assert list_requests(fetcher) == [pages.list_url(page) for page in list_pages]
+    assert [url for url in fetcher.requests if "/chapter-" in url] == [
+        pages.chapter_url(n) for n in range(1, 51)
+    ]
+    assert fetcher.requests[-1] == pages.list_url(2)
+    shown = capsys.readouterr()
+    assert shown.out.splitlines()[-1].startswith(f"Saved {book} (50 chapters, ")
+    assert shown.err.endswith(
+        f"Chapter 51 stopped the run. The page {pages.list_url(2)} does not have "
+        f"the expected layout: the list page has {links} chapters, more than 50.\n"
+        "To continue with the remaining chapters, run this command:\n"
+        f"lightnovel-get {pages.NOVEL_URL} --chapters 51-{count} --output {tmp_path}\n"
+    )
+
+
+def test_a_selection_that_starts_on_a_list_page_with_more_links_than_the_page_size_saves_nothing(
+    tmp_path, capsys, no_terminal
+):
+    site = pages.site(120)
+    with_added_links(site, 2, added_chapters(1))
+
+    code, fetcher = run_command(
+        site, pages.NOVEL_URL, "-c", "51-60", "-o", str(tmp_path)
+    )
+
+    assert code == 1
+    assert list(tmp_path.iterdir()) == []
+    assert fetcher.requests == [pages.list_url(1), pages.list_url(3), pages.list_url(2)]
+    assert capsys.readouterr().err.endswith(
+        f"Chapter 51 stopped the run. The page {pages.list_url(2)} does not have "
+        "the expected layout: the list page has 51 chapters, more than 50.\n"
+        "Nothing was saved.\n"
+        "To continue with the remaining chapters, run this command:\n"
+        f"lightnovel-get {pages.NOVEL_URL} --chapters 51-60 --output {tmp_path}\n"
+    )
+
+
+def test_a_selection_that_needs_no_middle_list_page_does_not_read_one_with_more_links(
+    tmp_path, capsys, no_terminal
+):
+    site = pages.site(120)
+    with_added_links(site, 2, added_chapters(1))
+
+    code, fetcher = run_command(
+        site, pages.NOVEL_URL, "-c", "101-110", "-o", str(tmp_path)
+    )
+
+    assert code == 0
+    book = tmp_path / "The Lantern Archivist (101-110).epub"
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [book.name]
+    assert chapter_documents(book) == [
+        f"chapter-{n:05d}.xhtml" for n in range(101, 111)
+    ]
+    assert fetcher.requests == [
+        pages.list_url(1),
+        pages.list_url(3),
+        *(pages.chapter_url(n) for n in range(101, 111)),
+    ]
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("chapters", ["all", "1-10", "101-110"])
+def test_a_last_list_page_with_more_links_than_the_page_size_stops_before_each_chapter(
+    tmp_path, capsys, no_terminal, chapters
+):
+    site = pages.site(120)
+    with_added_links(site, 3, added_chapters(31))
+
+    code, fetcher = run_command(
+        site, pages.NOVEL_URL, "-c", chapters, "-o", str(tmp_path)
+    )
+
+    assert code == 1
+    assert list(tmp_path.iterdir()) == []
+    assert fetcher.requests == [pages.list_url(1), pages.list_url(3)]
+    assert capsys.readouterr().err == (
+        f"The page {pages.list_url(3)} does not have the expected layout: "
+        "the list page has 51 chapters, more than 50.\n"
+    )
+
+
+def test_a_novel_with_one_list_page_takes_each_link_of_that_page(
+    tmp_path, capsys, no_terminal
+):
+    site = {url: html for url, html in pages.site(60).items() if "/chapter-" in url}
+    site[pages.NOVEL_URL] = pages.novel_page(first=1, last=60)
+
+    code, fetcher = run_command(site, pages.NOVEL_URL, "-c", "all", "-o", str(tmp_path))
+
+    assert code == 0
+    book = tmp_path / "The Lantern Archivist.epub"
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [book.name]
+    assert chapter_documents(book) == [f"chapter-{n:05d}.xhtml" for n in range(1, 61)]
+    assert fetcher.requests == [
+        pages.NOVEL_URL,
+        *(pages.chapter_url(n) for n in range(1, 61)),
+    ]
+    assert capsys.readouterr().err == ""
 
 
 TEMPLATE_FIRST = (
