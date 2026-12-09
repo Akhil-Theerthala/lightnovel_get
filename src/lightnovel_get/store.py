@@ -324,11 +324,16 @@ class Store:
                     seq += 1
                     added.append(position)
             listed = {ref.key for ref in placed.values()}
+            done = {
+                key
+                for key, (position, state) in stored.items()
+                if position is not None and state is State.DONE
+            }
             return TocDiff(
                 added=tuple(added),
                 inserted=_inserted(stored, placed),
                 unlocked=tuple(unlocked),
-                gone=len(stored.keys() - listed) if complete else 0,
+                gone=len(done - listed) if complete else 0,
             )
 
     def chapters(self, novel_id: int) -> list[StoredChapter]:

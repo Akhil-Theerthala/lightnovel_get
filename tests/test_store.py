@@ -694,13 +694,34 @@ def test_a_done_chapter_stays_done_when_the_list_drops_it(store, home):
     assert store.chapters(record.id)[1].position is None
 
 
-def test_gone_counts_each_stored_key_that_the_full_list_does_not_have(store):
-    record = saved(store, 5)
-    store.sync_toc(record.id, numbered(1, 2, 3), complete=True)
+SHORTER = numbered(*range(1, 21), *range(41, 121))
 
-    diff = store.sync_toc(record.id, numbered(1, 2), complete=True)
 
-    assert diff.gone == 3
+@pytest.mark.parametrize(
+    ("calls_before", "placed", "complete", "gone"),
+    [
+        pytest.param(0, SHORTER, True, 10, id="B1 a full list drops 20 keys"),
+        pytest.param(1, SHORTER, True, 0, id="B2 the same full list again"),
+        pytest.param(
+            1, {p: ref(p) for p in range(1, 21)}, False, 0, id="B3 a partial list"
+        ),
+        pytest.param(
+            1, {p: ref(p) for p in range(1, 11)}, False, 0, id="a partial list of 10"
+        ),
+    ],
+)
+def test_gone_counts_each_done_chapter_that_leaves_the_full_list(
+    store, calls_before, placed, complete, gone
+):
+    record = saved(store, 120)
+    for n in range(1, 31):
+        store.save_body(record.id, key(n), body(n), NOW)
+    for _ in range(calls_before):
+        store.sync_toc(record.id, SHORTER, complete=True)
+
+    diff = store.sync_toc(record.id, placed, complete=complete)
+
+    assert diff.gone == gone
 
 
 def test_sync_toc_partial_writes_only_the_given_positions(store, home):
