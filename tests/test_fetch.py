@@ -2,6 +2,7 @@ import encodings
 import itertools
 import pkgutil
 import random
+import re
 import socket
 import threading
 from collections.abc import Callable, Iterator
@@ -345,13 +346,13 @@ def test_classify_reads_an_http_date_against_the_date_header():
     assert classify(429, headers, PAGE, PAGE, "") == Retry(20.0)
 
 
-def test_classify_reads_an_http_date_with_no_zone():
+def test_classify_reads_no_date_with_a_zone_that_is_not_gmt():
     headers = {
         "Date": "Sun, 06 Dec 2026 12:00:00 GMT",
         "Retry-After": "Sun, 06 Dec 2026 12:00:20 -0000",
     }
 
-    assert classify(429, headers, PAGE, PAGE, "") == Retry(20.0)
+    assert classify(429, headers, PAGE, PAGE, "") == Retry(None)
 
 
 def test_classify_without_a_date_header_reads_only_seconds():
@@ -953,10 +954,10 @@ def answer(
 
 
 def replaced(
-    *answers: requests.Response | Exception, delay: float
+    *answers: requests.Response | Exception, delay: float, **options
 ) -> tuple[Fetcher, FakeSession]:
     clock = FakeClock()
-    fetcher, _ = quiet_fetcher(delay=delay, clock=clock)
+    fetcher, _ = quiet_fetcher(delay=delay, clock=clock, **options)
     session = FakeSession(*answers, clock=clock)
     fetcher._session = session
     return fetcher, session
@@ -2182,3 +2183,123 @@ def test_a_robots_txt_body_of_a_4xx_answer_gives_no_rules(serve, status):
     assert fetcher.text(server.url + "/page") == "page"
 
     assert server.paths == ["/robots.txt", "/page"]
+
+
+D0 = "Wed, 09 Dec 2026 08:00:00 GMT"
+D60 = "Wed, 09 Dec 2026 08:01:00 GMT"
+D200 = "Wed, 09 Dec 2026 08:03:20 GMT"
+ARABIC_INDIC_09 = chr(0x0660) + chr(0x0669)
+
+
+def waits_of_a_503(headers: dict[str, str]) -> tuple[list[float], list[Waiting]]:
+    busy = answer(503)
+    busy.headers.update(headers)
+    waits: list[Waiting] = []
+    fetcher, session = replaced(
+        answer(404), busy, answer(body=b"page"), delay=0, on_wait=waits.append
+    )
+
+    assert fetcher.text("http://novel.test/page") == "page"
+
+    return session.clock.sleeps, waits
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "date", "wait"),
+    [
+        (D60, D0, 60.0),
+        (f" {D60} ", D0, 60.0),
+        ("Thu, 09 Dec 2026 08:01:00 GMT", D0, 60.0),
+        (f"{D60}, {D60}", D0, None),
+        (f"{D60}, 7", D0, None),
+        (f"7, {D60}", D0, None),
+        (f"{D60} and more", D0, None),
+        (f"{D200}, {D60}", D0, None),
+        ("Wed, 09 Dec 2026 08:01:00 +0000", D0, None),
+        ("Wednesday, 09-Dec-26 08:01:00 GMT", D0, None),
+        ("Wed Dec  9 08:01:00 2026", D0, None),
+        ("09 Dec 2026 08:01:00 GMT", D0, None),
+        ("wed, 09 dec 2026 08:01:00 gmt", D0, None),
+        ("Wed, 31 Feb 2026 08:01:00 GMT", D0, None),
+        ("Wed, 09 Dec 2026 25:01:00 GMT", D0, None),
+        (D60.replace("09", ARABIC_INDIC_09), D0, None),
+        (D60, f"{D0}, {D0}", None),
+        (D60, f"{D0} and more", None),
+        (D60, D0.replace("GMT", "+0000"), None),
+        ("7", f"{D0}, {D0}", 7.0),
+    ],
+)
+def test_a_retry_after_date_counts_only_in_the_form_of_http(retry_after, date, wait):
+    sleeps, waits = waits_of_a_503({"Retry-After": retry_after, "Date": date})
+
+    if wait is None:
+        assert sleeps == [0.5, 1.0]
+        assert waits == []
+    else:
+        assert sleeps == [0.5, wait]
+        assert waits == [Waiting("http://novel.test/page", wait, "HTTP 503")]
+
+
+HTTP_DATE_FORM = re.compile(
+    r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2})"
+    r" (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ([0-9]{4})"
+    r" ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT"
+)
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
+
+
+def a_date_value(rng: random.Random) -> str:
+    def pick(right: str, *others: str) -> str:
+        return right if rng.random() < 0.9 else rng.choice(others)
+
+    seconds = f"{rng.randint(0, 1):02d}:{rng.randint(2, 39):02d}"
+    parts = [
+        pick("Wed", "Thu", "Wednesday", "wed", "") + pick(",", ""),
+        pick("09", "9", ARABIC_INDIC_09),
+        pick("Dec", "December", "12", "dec"),
+        pick("2026", "26"),
+        pick("08", "8", "25") + ":" + pick(seconds, seconds[:2]),
+        pick("GMT", "gmt", "UTC", "+0000", "Z", ""),
+    ]
+    value = parts[0]
+    for part in filter(None, parts[1:]):
+        value += pick(" ", "  ") + part
+    if rng.random() < 0.25:
+        value += ", " + a_date_value(rng)
+    return value
+
+
+def the_wait_to(value: str) -> float | None:
+    form = HTTP_DATE_FORM.fullmatch(value.strip())
+    if form is None:
+        return None
+    day, month, year, hour, minute, second = form.groups()
+    try:
+        then = datetime(
+            int(year),
+            MONTHS.split().index(month) + 1,
+            int(day),
+            int(hour),
+            int(minute),
+            int(second),
+            tzinfo=UTC,
+        )
+    except ValueError:
+        return None
+    return (then - datetime(2026, 12, 9, 8, tzinfo=UTC)).total_seconds()
+
+
+def test_the_tool_reads_a_date_only_in_the_form_of_http():
+    rng = random.Random(11)
+    values = [a_date_value(rng) for _ in range(2000)]
+    dates = 0
+    for value in values:
+        wait = the_wait_to(value)
+        dates += wait is not None
+
+        sleeps, waits = waits_of_a_503({"Retry-After": value, "Date": D0})
+
+        assert sleeps == [0.5, 1.0 if wait is None else wait], value
+        assert len(waits) == (wait is not None), value
+    assert dates >= 100
+    assert len(values) - dates >= 100

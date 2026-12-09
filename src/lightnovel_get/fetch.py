@@ -6,7 +6,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, Decimal
-from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlparse, urlsplit, urlunparse
 from urllib.robotparser import RobotFileParser
 
@@ -25,6 +24,12 @@ _CHALLENGE_MARKERS = ("<title>just a moment...</title>", "/cdn-cgi/challenge-pla
 _LOGIN_PART = re.compile(r"(?!authors?(?![a-z]))(?:login|auth)", re.IGNORECASE)
 _FRACTION = re.compile(r"\s*(\d*\.\d+|\d+\.)\s*")
 _LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
+_HTTP_DATE = re.compile(
+    rf"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d\d) ({_MONTHS.replace(' ', '|')}) (\d{{4}})"
+    r" (\d\d):(\d\d):(\d\d) GMT",
+    re.ASCII,
+)
 _MAX_REDIRECTS = 5
 _PREPARATIONS = 5
 _TOO_MANY_REDIRECTS = f"the site sent more than {_MAX_REDIRECTS} redirects"
@@ -139,9 +144,21 @@ def _seconds(value: str | None) -> float | None:
 
 
 def _http_date(value: str) -> datetime | None:
+    form = _HTTP_DATE.fullmatch(value.strip())
+    if form is None:
+        return None
+    day, month, year, hour, minute, second = form.groups()
     try:
-        return _utc(parsedate_to_datetime(value))
-    except (TypeError, ValueError):
+        return datetime(
+            int(year),
+            _MONTHS.split().index(month) + 1,
+            int(day),
+            int(hour),
+            int(minute),
+            int(second),
+            tzinfo=UTC,
+        )
+    except ValueError:
         return None
 
 
