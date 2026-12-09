@@ -591,6 +591,7 @@ def test_inserted_is_a_new_key_between_two_stored_neighbours(
         pytest.param(
             (1, X, Y, 4, 5), (2, 3), (), id="two between old positions 1 and 3"
         ),
+        pytest.param((2, X, 1, 4, 5), (2,), (), id="between old positions 2 and 1"),
     ],
 )
 def test_inserted_needs_old_neighbours_that_were_next_to_each_other(
