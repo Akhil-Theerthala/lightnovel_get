@@ -2216,6 +2216,35 @@ def test_the_text_of_a_page_has_no_lone_surrogate(serve, charset, body, text):
     assert fetcher.text(server.url + "/page") == text
 
 
+@pytest.mark.parametrize(
+    ("content_type", "body", "text"),
+    [
+        (
+            "text/html; charset=gbk",
+            "中文".encode("gbk") + b"\xff" + "夜灯".encode("gbk"),
+            "中文\ufffd夜灯",
+        ),
+        (
+            "text/html; charset=windows-1251",
+            "Привет".encode("windows-1251") + b"\x98" + "мир".encode("windows-1251"),
+            "Привет\ufffdмир",
+        ),
+        (
+            "text/html; charset=shift_jis",
+            "夜".encode("shift_jis") + b"\xff" + "灯".encode("shift_jis"),
+            "夜\ufffd灯",
+        ),
+    ],
+)
+def test_a_wrong_byte_in_the_charset_of_the_header_becomes_u_fffd(
+    serve, content_type, body, text
+):
+    server = serve(Reply(body=body, headers={"Content-Type": content_type}))
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/page") == text
+
+
 @pytest.mark.parametrize("status", [404, 410, 403])
 def test_a_robots_txt_body_of_a_4xx_answer_gives_no_rules(serve, status):
     rules = Reply(status=status, body=DISALLOW_ALL)
