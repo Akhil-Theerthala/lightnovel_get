@@ -264,7 +264,7 @@ class Fetcher:
             raise RobotsError(url, f"could not be read: HTTP {response.status_code}")
         try:
             robots, crawl_delay = _robots_file(response.content if response.ok else b"")
-        except (ValueError, ArithmeticError) as error:
+        except ValueError as error:
             raise RobotsError(url, _UNUSABLE_ROBOTS) from error
         if crawl_delay > self._max_wait:
             raise RobotsError(
