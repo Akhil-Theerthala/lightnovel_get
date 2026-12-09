@@ -604,6 +604,15 @@ def test_inserted_needs_old_neighbours_that_were_next_to_each_other(
     assert (diff.added, diff.inserted) == (added, inserted)
 
 
+def test_inserted_follows_the_positions_of_an_unordered_list(store):
+    record = saved(store, 3)
+    placed = {4: ref(3), 3: ref(2), 2: ref(X), 1: ref(1)}
+
+    diff = store.sync_toc(record.id, placed, complete=True)
+
+    assert (diff.added, diff.inserted) == ((2,), (2,))
+
+
 def test_sync_toc_complete_writes_the_new_title_and_address_of_a_stored_key(
     store, home
 ):
