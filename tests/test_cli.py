@@ -1001,13 +1001,16 @@ def test_a_repeated_chapter_key_is_downloaded_one_time(tmp_path, capsys):
 
     code = run(other, NOVEL_URL, "-c", "all", "-o", str(tmp_path))
 
-    assert code == 1
+    assert code == 0
     assert other.chapter_requests == [1, 2, 3]
-    assert epub_files(tmp_path) == ["Dust and Brass (1-3).epub"]
-    assert (
-        f"Chapter 4 stopped the run. The page {NOVEL_URL} does not have the "
-        "expected layout: chapter 4 is not in the chapter list."
-        in capsys.readouterr().err
+    assert epub_files(tmp_path) == ["Dust and Brass.epub"]
+    assert chapter_documents(tmp_path / "Dust and Brass.epub") == [
+        f"chapter-{n:05d}.xhtml" for n in (1, 2, 3)
+    ]
+    shown = capsys.readouterr()
+    assert shown.err == ""
+    assert shown.out.splitlines()[-1].startswith(
+        f"Saved {tmp_path / 'Dust and Brass.epub'} (3 chapters, "
     )
 
 

@@ -1,4 +1,6 @@
 import io
+import re
+from pathlib import Path
 
 import ebooklib
 import novelfull_pages as pages
@@ -419,7 +421,7 @@ def test_clean_gives_the_same_text_two_times():
     ]
 
 
-def test_chapter_number_past_the_list_page_is_a_parse_error(
+def test_a_short_list_page_ends_the_list_before_the_count_of_the_novel_page(
     tmp_path, capsys, no_terminal
 ):
     site = pages.site(107)
@@ -429,14 +431,12 @@ def test_chapter_number_past_the_list_page_is_a_parse_error(
         site, pages.NOVEL_URL, "-c", "100-", "-o", str(tmp_path)
     )
 
-    assert code == 1
+    assert code == 0
     book = tmp_path / "The Lantern Archivist (100-106).epub"
     assert sorted(entry.name for entry in tmp_path.iterdir()) == [book.name]
-    assert (
-        "Chapter 107 stopped the run. "
-        f"The page {pages.NOVEL_URL} does not have the expected layout: "
-        "chapter 107 is not in the chapter list." in capsys.readouterr().err
-    )
+    shown = capsys.readouterr()
+    assert shown.err == ""
+    assert shown.out.splitlines()[-1].startswith(f"Saved {book} (7 chapters, ")
     assert fetcher.requests == [
         pages.list_url(1),
         pages.list_url(3),
@@ -587,6 +587,145 @@ def test_command_shows_the_layout_text_for_a_novel_page_value_that_cannot_be_rea
         in capsys.readouterr().err
     )
     assert fetcher.requests == [pages.NOVEL_URL]
+
+
+def list_page_of(number: int) -> str:
+    return pages.list_url((number - 1) // pages.PAGE_SIZE + 1)
+
+
+def link_to_the_chapter_before(site: dict[str, str], number: int) -> None:
+    link = f'href="{pages.chapter_path(number)}"'
+    assert site[list_page_of(number)].count(link) == 1
+    site[list_page_of(number)] = site[list_page_of(number)].replace(
+        link, f'href="{pages.chapter_path(number - 1)}"'
+    )
+
+
+def without_the_link(site: dict[str, str], number: int) -> None:
+    item = re.compile(
+        r"<li><span[^>]*></span><a href=\""
+        + re.escape(pages.chapter_path(number))
+        + r"\"[^>]*>.*?</a></li>"
+    )
+    site[list_page_of(number)], removed = item.subn("", site[list_page_of(number)])
+    assert removed == 1
+
+
+def chapter_documents(path: Path) -> list[str]:
+    book = epub.read_epub(str(path))
+    names = [book.get_item_with_id(item_id).get_name() for item_id, _ in book.spine]
+    return [name for name in names if name.startswith("chapter-")]
+
+
+def list_requests(fetcher: FakeFetcher) -> list[str]:
+    return [url for url in fetcher.requests if url.startswith(pages.NOVEL_URL)]
+
+
+def chapter_text(book: epub.EpubBook, number: int) -> str:
+    item = book.get_item_with_href(f"chapter-{number:05d}.xhtml")
+    assert item is not None
+    return item.get_content().decode()
+
+
+@pytest.mark.parametrize(
+    ("count", "fault", "chapters", "book", "numbers", "moved", "list_pages"),
+    [
+        (120, ("repeat", 70), "all", "", (1, 119), (70, 71), [1, 3, 2]),
+        (120, ("repeat", 110), "100-", " (100-119)", (100, 119), (110, 111), [1, 3, 2]),
+        (120, ("repeat", 55), "40-60", " (40-60)", (40, 60), (55, 56), [1, 3, 2]),
+        (200, ("repeat", 70), "all", "", (1, 199), (70, 71), [1, 4, 2, 3]),
+        (
+            200,
+            ("repeat", 70),
+            "100-200",
+            " (100-199)",
+            (100, 199),
+            (100, 101),
+            [1, 4, 2, 3],
+        ),
+        (120, ("repeat", 30), "50-120", " (50-119)", (50, 119), (50, 51), [1, 3, 2]),
+        (120, ("repeat", 110), "101-110", " (101-110)", (101, 110), (110, 111), [1, 3]),
+        (120, ("missing", 75), "70-120", " (70-119)", (70, 119), (75, 76), [1, 3, 2]),
+    ],
+)
+def test_a_repeated_or_missing_link_numbers_the_chapters_with_no_gap_to_the_end_of_the_list(
+    tmp_path,
+    capsys,
+    no_terminal,
+    count,
+    fault,
+    chapters,
+    book,
+    numbers,
+    moved,
+    list_pages,
+):
+    site = pages.site(count)
+    kind, link = fault
+    if kind == "repeat":
+        link_to_the_chapter_before(site, link)
+    else:
+        without_the_link(site, link)
+
+    code, fetcher = run_command(
+        site, pages.NOVEL_URL, "-c", chapters, "-o", str(tmp_path)
+    )
+
+    assert code == 0
+    path = tmp_path / f"The Lantern Archivist{book}.epub"
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [path.name]
+    first, last = numbers
+    assert chapter_documents(path) == [
+        f"chapter-{n:05d}.xhtml" for n in range(first, last + 1)
+    ]
+    number, chapter = moved
+    text = chapter_text(epub.read_epub(str(path)), number)
+    assert f"The lamp on shelf {chapter} burned low." in text
+    shown = capsys.readouterr()
+    assert shown.err == ""
+    saved = last - first + 1
+    assert shown.out.splitlines()[-1].startswith(f"Saved {path} ({saved} chapters, ")
+    assert list_requests(fetcher) == [pages.list_url(page) for page in list_pages]
+    chapter_requests = [url for url in fetcher.requests if "/chapter-" in url]
+    assert len(chapter_requests) == saved
+    assert len(set(chapter_requests)) == saved
+
+
+def test_a_selection_after_the_end_of_the_list_is_a_usage_error(
+    tmp_path, capsys, no_terminal
+):
+    site = pages.site(120)
+    link_to_the_chapter_before(site, 110)
+
+    code, fetcher = run_command(site, pages.NOVEL_URL, "-c", "120", "-o", str(tmp_path))
+
+    assert code == 2
+    assert list(tmp_path.iterdir()) == []
+    err = capsys.readouterr().err
+    assert err.startswith("usage: lightnovel-get ")
+    assert err.endswith(
+        "lightnovel-get: error: --chapters: The selection has no chapter in 1-119.\n"
+    )
+    assert fetcher.requests == [pages.list_url(1), pages.list_url(3)]
+
+
+def test_a_file_name_of_the_output_is_kept_when_the_list_ends_before_the_count(
+    tmp_path, capsys, no_terminal
+):
+    site = pages.site(120)
+    link_to_the_chapter_before(site, 70)
+    target = tmp_path / "lanterns.epub"
+
+    code, _ = run_command(site, pages.NOVEL_URL, "-c", "all", "-o", str(target))
+
+    assert code == 0
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["lanterns.epub"]
+    assert len(chapter_documents(target)) == 119
+    assert (
+        capsys.readouterr()
+        .out.splitlines()[-1]
+        .startswith(f"Saved {target} (119 chapters, ")
+    )
 
 
 CHAPTER_PAGES = [
