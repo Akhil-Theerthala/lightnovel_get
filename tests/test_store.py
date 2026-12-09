@@ -508,7 +508,7 @@ X, Y = 500, 501
             True,
             tuple(range(51, 101)),
             (),
-            id="A1 a full list fills a gap of the store",
+            id="a full list fills a gap of the store",
         ),
         pytest.param(
             PAGES_1_AND_3,
@@ -516,7 +516,7 @@ X, Y = 500, 501
             False,
             tuple(range(51, 101)),
             (),
-            id="A2 a partial list fills a gap of the store",
+            id="a partial list fills a gap of the store",
         ),
         pytest.param(
             PAGES_1_AND_3,
@@ -524,7 +524,7 @@ X, Y = 500, 501
             True,
             (40, *range(52, 102)),
             (40,),
-            id="A3 a new key in page 1 and a gap of the store",
+            id="a new key in page 1 and a gap of the store",
         ),
         pytest.param(
             ALL_120,
@@ -532,7 +532,7 @@ X, Y = 500, 501
             True,
             (40,),
             (),
-            id="A4 a new key in place of a stored key",
+            id="a new key in place of a stored key",
         ),
         pytest.param(
             ALL_120,
@@ -540,7 +540,7 @@ X, Y = 500, 501
             True,
             tuple(range(121, 127)),
             (),
-            id="A5 new keys at the end",
+            id="new keys at the end",
         ),
         pytest.param(
             ALL_120,
@@ -548,7 +548,7 @@ X, Y = 500, 501
             True,
             (1,),
             (1,),
-            id="A6 a new key at position 1",
+            id="a new key at position 1",
         ),
         pytest.param(
             ALL_120,
@@ -556,7 +556,7 @@ X, Y = 500, 501
             True,
             (40, 41),
             (40, 41),
-            id="A7 two new keys before position 40",
+            id="two new keys before position 40",
         ),
         pytest.param(
             ALL_120,
@@ -564,7 +564,7 @@ X, Y = 500, 501
             True,
             (40,),
             (40,),
-            id="A8 a new key before position 40",
+            id="a new key before position 40",
         ),
     ],
 )
@@ -709,10 +709,10 @@ SHORTER = numbered(*range(1, 21), *range(41, 121))
 @pytest.mark.parametrize(
     ("calls_before", "placed", "complete", "gone"),
     [
-        pytest.param(0, SHORTER, True, 10, id="B1 a full list drops 20 keys"),
-        pytest.param(1, SHORTER, True, 0, id="B2 the same full list again"),
+        pytest.param(0, SHORTER, True, 10, id="a full list drops 20 keys"),
+        pytest.param(1, SHORTER, True, 0, id="the same full list again"),
         pytest.param(
-            1, {p: ref(p) for p in range(1, 21)}, False, 0, id="B3 a partial list"
+            1, {p: ref(p) for p in range(1, 21)}, False, 0, id="a partial list"
         ),
         pytest.param(
             1, {p: ref(p) for p in range(1, 11)}, False, 0, id="a partial list of 10"
@@ -1080,11 +1080,11 @@ def test_a_novel_or_a_key_that_the_store_does_not_have_is_refused(store, home, c
         lambda store: store.sync_toc(99, {}, complete=False),
     ],
     ids=[
-        "D1 remember",
-        "D2 sync_toc complete",
-        "D2 sync_toc partial",
-        "D3 empty sync_toc complete",
-        "D3 empty sync_toc partial",
+        "remember",
+        "sync_toc complete",
+        "sync_toc partial",
+        "empty sync_toc complete",
+        "empty sync_toc partial",
     ],
 )
 def test_remember_and_sync_toc_refuse_a_novel_that_the_library_does_not_have(
@@ -1123,10 +1123,8 @@ def test_sync_toc_checks_the_list_before_the_novel(store, home, complete):
 @pytest.mark.parametrize(
     ("old", "new", "old_text_finds_it"),
     [
-        pytest.param("Lantern Archivst", "Lantern Archivist", False, id="C1 spelling"),
-        pytest.param(
-            "The lantern archivist", "The Lantern Archivist", True, id="C2 case"
-        ),
+        pytest.param("Lantern Archivst", "Lantern Archivist", False, id="spelling"),
+        pytest.param("The lantern archivist", "The Lantern Archivist", True, id="case"),
     ],
 )
 def test_save_novel_writes_the_new_title_of_a_stored_address(
@@ -1188,7 +1186,9 @@ def test_save_novel_writes_the_new_title_of_a_stored_address(
 
 
 @pytest.mark.parametrize(
-    "title", ["The Lantern Archivist", "The Lantern Keeper"], ids=["C3", "new title"]
+    "title",
+    ["The Lantern Archivist", "The Lantern Keeper"],
+    ids=["same title", "new title"],
 )
 def test_save_novel_refuses_a_stored_address_from_another_source(store, home, title):
     record = saved(store)
