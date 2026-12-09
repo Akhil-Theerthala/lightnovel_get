@@ -2201,6 +2201,11 @@ def test_the_tool_and_the_client_read_the_same_charset_parameter():
         ("raw_unicode_escape", b"a\\ud800b", "a�b"),
         ("utf-7", b"a+2AA-b", "a�b"),
         ("utf-8", "a😀b".encode(), "a😀b"),
+        ("unicode_escape", b"a\\ud7ffb", "a\ud7ffb"),
+        ("unicode_escape", b"a\\udbffb", "a\ufffdb"),
+        ("unicode_escape", b"a\\udc00b", "a\ufffdb"),
+        ("unicode_escape", b"a\\udfffb", "a\ufffdb"),
+        ("unicode_escape", b"a\\ue000b", "a\ue000b"),
     ],
 )
 def test_the_text_of_a_page_has_no_lone_surrogate(serve, charset, body, text):
