@@ -979,8 +979,8 @@ CAFE_WITH_A_MARK = "Café Lantern"
     ("text", "title"),
     [
         pytest.param(
-            "shinka no mi shiranai uchi ni",
-            "Shinka no Mi ~Shiranai Uchi ni~",
+            "dust and brass second shelf",
+            "Dust and Brass ~Second Shelf~",
             id="a title with tildes",
         ),
         pytest.param("Lantern~Archivist", LANTERN, id="a tilde between two words"),
@@ -1005,7 +1005,7 @@ def test_the_text_rule_takes_punctuation_and_symbols_as_spaces_and_keeps_marks_a
     store, text, title
 ):
     titles = (
-        "Shinka no Mi ~Shiranai Uchi ni~",
+        "Dust and Brass ~Second Shelf~",
         LANTERN,
         "Cafe Lantern",
         CAFE_WITH_A_MARK,
