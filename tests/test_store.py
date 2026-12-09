@@ -566,6 +566,22 @@ X, Y = 500, 501
             (40,),
             id="a new key before position 40",
         ),
+        pytest.param(
+            ALL_120,
+            {0: ref(X), 1: ref(1)},
+            False,
+            (0,),
+            (),
+            id="a partial list with a new key at position 0",
+        ),
+        pytest.param(
+            ALL_120,
+            {-3: ref(X), 1: ref(1)},
+            False,
+            (-3,),
+            (),
+            id="a partial list with a new key at position -3",
+        ),
     ],
 )
 def test_inserted_is_a_new_key_between_two_stored_neighbours(

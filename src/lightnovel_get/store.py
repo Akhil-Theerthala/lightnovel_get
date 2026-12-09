@@ -336,7 +336,7 @@ class Store:
             }
             return TocDiff(
                 added=tuple(added),
-                inserted=_inserted(stored, placed),
+                inserted=_inserted(stored, placed) if complete else (),
                 unlocked=tuple(unlocked),
                 gone=len(done - listed) if complete else 0,
             )
