@@ -2679,3 +2679,39 @@ def test_the_text_of_a_redirect_names_the_target_after_the_join(redirected):
         assert type(raised.value) is RobotsError
         assert raised.value.reason == "could not be read: " + reason
         assert session.urls == ["http://novel.test/robots.txt"]
+
+
+def test_each_character_that_str_strip_removes_at_an_end_of_a_date_does_not_count():
+    characters = [chr(n) for n in range(0x110000) if n <= 0xFF or chr(n).isspace()]
+    values = [c + D60 for c in characters] + [D60 + c for c in characters]
+    wrong = []
+    dates = 0
+    for value in values:
+        wait = the_wait_to(value)
+        dates += wait is not None
+        expected = Retry(None if wait is None else max(0.0, wait))
+
+        got = classify(503, {"Retry-After": value, "Date": D0}, PAGE, PAGE, "")
+
+        if got != expected:
+            wrong.append((value, got, expected))
+    assert wrong == []
+    assert dates == 2 * sum(c.isspace() for c in characters)
+
+
+def test_the_request_for_a_redirect_target_keeps_each_character():
+    target = "http://novel.test/next" + chr(0x7F) + chr(0xA0) + chr(0x202E)
+    fetcher, session = replaced(
+        answer(404),
+        answer(302, location=target.encode().decode("latin-1")),
+        answer(body=b"next"),
+        delay=0,
+    )
+
+    assert fetcher.text("http://novel.test/page") == "next"
+
+    assert session.urls == [
+        "http://novel.test/robots.txt",
+        "http://novel.test/page",
+        "http://novel.test/next%7F%C2%A0%E2%80%AE",
+    ]
