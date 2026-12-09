@@ -1,7 +1,10 @@
 import encodings
+import itertools
 import pkgutil
 import random
 import socket
+import threading
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from encodings.aliases import aliases
@@ -932,6 +935,9 @@ class FakeSession:
         if isinstance(answer, Exception):
             raise answer
         return answer
+
+    def close(self) -> None:
+        pass
 
 
 def answer(
@@ -1900,3 +1906,165 @@ def test_the_floor_of_the_first_address_reads_the_host_of_the_normal_form(
     assert fetcher.content(address) == b"a"
 
     assert session.starts == starts
+
+
+@pytest.mark.parametrize("method", ["text", "content"])
+@pytest.mark.parametrize("status", [101, 102, 103, 199])
+def test_an_interim_answer_is_not_a_page(status, method):
+    fetcher, session = replaced(
+        answer(404), answer(status), answer(body=b"late"), delay=0
+    )
+
+    with pytest.raises(FetchError) as raised:
+        getattr(fetcher, method)("http://novel.test/page")
+
+    assert type(raised.value) is FetchError
+    assert raised.value.reason == UNREADABLE_ANSWER
+    assert session.urls == ["http://novel.test/robots.txt", "http://novel.test/page"]
+
+
+@pytest.mark.parametrize("status", [101, 103, 199])
+def test_an_interim_answer_for_robots_txt_stops_the_run(status):
+    fetcher, session = replaced(answer(status), answer(body=b"late"), delay=0)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text("http://novel.test/page")
+
+    assert raised.value.reason == "could not be read: " + UNREADABLE_ANSWER
+    assert session.urls == ["http://novel.test/robots.txt"]
+
+
+EARLY_HINTS = b"HTTP/1.1 103 Early Hints\r\nLink: </s.css>; rel=preload\r\n\r\n"
+DISALLOW_ALL = b"User-agent: *\nDisallow: /\n"
+
+
+def raw_answer(body: bytes, status: str = "200 OK", headers: str = "") -> bytes:
+    head = f"HTTP/1.1 {status}\r\n{headers}Content-Length: {len(body)}\r\n\r\n"
+    return head.encode() + body
+
+
+class RawServer:
+    def __init__(self, respond: Callable[[str], tuple[bytes, bytes]]) -> None:
+        self.requests: list[tuple[int, str]] = []
+        self._respond = respond
+        self._lock = threading.Lock()
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self._listener.settimeout(0.1)
+        self.url = f"http://127.0.0.1:{self._listener.getsockname()[1]}"
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        for number in itertools.count(1):
+            try:
+                connection, _ = self._listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            threading.Thread(
+                target=self._serve, args=(connection, number), daemon=True
+            ).start()
+
+    def _serve(self, connection: socket.socket, number: int) -> None:
+        connection.settimeout(10)
+        held = b""
+        with connection:
+            for path in request_paths(connection):
+                with self._lock:
+                    self.requests.append((number, path))
+                now, later = self._respond(path)
+                connection.sendall(held + now)
+                held = later
+
+    def close(self) -> None:
+        self._listener.close()
+
+
+def request_paths(connection: socket.socket) -> Iterator[str]:
+    buffer = b""
+    while True:
+        while b"\r\n\r\n" not in buffer:
+            try:
+                data = connection.recv(65536)
+            except OSError:
+                return
+            if not data:
+                return
+            buffer += data
+        head, _, buffer = buffer.partition(b"\r\n\r\n")
+        yield head.split(b" ")[1].decode("latin-1")
+
+
+@pytest.fixture
+def raw_serve() -> Iterator[Callable[..., RawServer]]:
+    servers: list[RawServer] = []
+
+    def start(respond: Callable[[str], tuple[bytes, bytes]]) -> RawServer:
+        servers.append(RawServer(respond))
+        return servers[-1]
+
+    yield start
+    for server in servers:
+        server.close()
+
+
+def test_a_103_before_a_robots_txt_file_stops_the_run(raw_serve):
+    def respond(path: str) -> tuple[bytes, bytes]:
+        if path == "/robots.txt":
+            return EARLY_HINTS + raw_answer(DISALLOW_ALL), b""
+        return raw_answer(b"page"), b""
+
+    server = raw_serve(respond)
+    fetcher, _ = quiet_fetcher(delay=0, timeout=5)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/page")
+
+    assert raised.value.reason == "could not be read: " + UNREADABLE_ANSWER
+    assert [path for _, path in server.requests] == ["/robots.txt"]
+
+
+def test_a_103_before_a_block_is_not_an_empty_page(raw_serve):
+    def respond(path: str) -> tuple[bytes, bytes]:
+        if path == "/robots.txt":
+            return raw_answer(b"", "404 Not Found"), b""
+        block = raw_answer(b"", "403 Forbidden", "cf-mitigated: challenge\r\n")
+        return EARLY_HINTS + block, b""
+
+    server = raw_serve(respond)
+    fetcher, _ = quiet_fetcher(delay=0, timeout=5)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(server.url + "/page")
+
+    assert raised.value.reason == UNREADABLE_ANSWER
+    assert [path for _, path in server.requests] == ["/robots.txt", "/page"]
+
+
+def test_the_tool_does_not_use_a_connection_again_after_an_interim_answer(
+    raw_serve,
+):
+    robots_requests = []
+
+    def respond(path: str) -> tuple[bytes, bytes]:
+        if path != "/robots.txt":
+            return raw_answer(b"page"), b""
+        robots_requests.append(path)
+        if len(robots_requests) == 1:
+            return EARLY_HINTS, raw_answer(DISALLOW_ALL)
+        return raw_answer(b"User-agent: *\nDisallow: /private\n"), b""
+
+    server = raw_serve(respond)
+    fetcher, _ = quiet_fetcher(delay=0, timeout=5)
+
+    with pytest.raises(RobotsError) as raised:
+        fetcher.text(server.url + "/page")
+    assert fetcher.text(server.url + "/page") == "page"
+
+    assert raised.value.reason == "could not be read: " + UNREADABLE_ANSWER
+    first = server.requests[0][0]
+    assert server.requests[0] == (first, "/robots.txt")
+    assert [path for number, path in server.requests if number != first] == [
+        "/robots.txt",
+        "/page",
+    ]

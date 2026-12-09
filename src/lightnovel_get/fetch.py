@@ -287,9 +287,15 @@ class Fetcher:
             if wait > 0:
                 self._sleep(wait)
         pace.last_start = self._clock()
-        return self._session.get(
+        response = self._session.get(
             address.url, timeout=self._timeout, allow_redirects=False
         )
+        if response.status_code < 200:
+            # http.client gives a 1xx answer as the last one and leaves the real answer
+            # on a connection that requests already put back in its pool.
+            self._session.close()
+            raise FetchError(address.url, _UNREADABLE_ANSWER)
+        return response
 
 
 class _Session(requests.Session):
