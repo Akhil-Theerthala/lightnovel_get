@@ -2601,3 +2601,38 @@ def test_a_date_with_one_changed_character_counts_only_in_the_form_of_http():
     assert wrong == []
     assert dates >= 15
     assert len(values) - dates >= 500
+
+
+def code_point_blocks() -> Iterator[str]:
+    for start in range(0, 0x110000, 4096):
+        numbers = range(start, start + 4096)
+        yield "".join(chr(n) for n in numbers if not 0xD800 <= n <= 0xDFFF)
+
+
+@pytest.mark.parametrize(
+    ("redirected", "stop", "prefix"),
+    [("page", FetchError, ""), ("robots.txt", RobotsError, "could not be read: ")],
+    ids=["page", "robots.txt"],
+)
+def test_each_character_of_a_redirect_target_that_is_not_printable_becomes_u_fffd(
+    redirected, stop, prefix
+):
+    urls = ["http://novel.test/robots.txt", "http://novel.test/page"]
+    if redirected == "robots.txt":
+        urls = urls[:1]
+    wrong = []
+    for block in code_point_blocks():
+        target = "ftp://a.test/" + block
+        shown = "".join(c if c.isprintable() else chr(0xFFFD) for c in target)
+        redirect = answer(302, location=target.encode().decode("latin-1"))
+        first = (answer(404), redirect) if redirected == "page" else (redirect,)
+        fetcher, session = replaced(*first, answer(body=b"late"), delay=0)
+
+        with pytest.raises(FetchError) as raised:
+            fetcher.text("http://novel.test/page")
+
+        reason = f"{prefix}the site sent a redirect to {shown}, and {NOT_HTTP}"
+        got = (type(raised.value), raised.value.reason, session.urls)
+        if got != (stop, reason, urls):
+            wrong.append(f"U+{ord(block[0]):04X}")
+    assert wrong == []
