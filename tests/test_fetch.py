@@ -2169,3 +2169,14 @@ def test_the_text_of_a_page_has_no_lone_surrogate(serve, charset, body, text):
     fetcher, _ = quiet_fetcher(delay=0)
 
     assert fetcher.text(server.url + "/page") == text
+
+
+@pytest.mark.parametrize("status", [404, 410, 403])
+def test_a_robots_txt_body_of_a_4xx_answer_gives_no_rules(serve, status):
+    rules = Reply(status=status, body=DISALLOW_ALL)
+    server = serve(Reply(body=b"page"), robots=rules)
+    fetcher, _ = quiet_fetcher(delay=0)
+
+    assert fetcher.text(server.url + "/page") == "page"
+
+    assert server.paths == ["/robots.txt", "/page"]
