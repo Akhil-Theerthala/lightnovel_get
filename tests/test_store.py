@@ -2,6 +2,7 @@ import gc
 import hashlib
 import itertools
 import os
+import random
 import signal
 import sqlite3
 import subprocess
@@ -771,8 +772,19 @@ def test_a_failed_cover_is_asked_again_only_for_a_new_address(store):
         == COVER_B
     )
 
-    store.save_cover(first.id, COVER_A, None)
-    assert store.cover(first.id) is None
+
+def test_a_failed_cover_at_a_new_address_keeps_the_stored_cover(store):
+    record = store.save_novel(a_novel(cover_url=COVER_A), 3, NOW)
+    cover = Cover(b"\xff\xd8\xff lantern", "image/jpeg")
+    store.save_cover(record.id, COVER_A, cover)
+
+    store.save_cover(record.id, COVER_B, None)
+
+    assert store.cover(record.id) == cover
+    assert (
+        store.save_novel(a_novel(cover_url=COVER_B), 3, LATER).novel.cover_url
+        == COVER_B
+    )
 
 
 def test_set_book_remembers_the_path_and_the_selection(store, tmp_path):
@@ -870,7 +882,7 @@ def test_save_novel_refuses_a_stored_address_with_a_new_title_or_source(
     record = saved(store)
     before = all_rows(home)
 
-    with pytest.raises(StoreError, match="title"):
+    with pytest.raises(StoreError, match="with the title 'The Lantern Archivist'"):
         store.save_novel(a_novel(title=title, source=source), 9, LATER)
 
     assert all_rows(home) == before
@@ -938,6 +950,102 @@ def test_a_refused_open_closes_its_connection(home):
         gc.collect()
 
     assert [str(w.message) for w in caught if w.category is ResourceWarning] == []
+
+
+def test_a_full_disk_during_save_body_keeps_the_rows_and_names_the_cause(store, home):
+    record = saved(store)
+    store.save_body(record.id, key(1), body(1), NOW)
+    pages = store._db.execute("PRAGMA page_count").fetchall()[0][0]
+    store._db.execute(f"PRAGMA max_page_count = {pages + 2}")
+    before = all_rows(home)
+    big = random.Random(5).randbytes(200_000).hex()
+
+    with pytest.raises(StoreError, match="database or disk is full"):
+        store.save_body(record.id, key(2), big, NOW)
+
+    assert all_rows(home) == before
+    store._db.execute("PRAGMA max_page_count = 1073741823")
+    store.save_body(record.id, key(2), body(2), NOW)
+    assert read_bodies(store, record.id) == [(key(1), body(1)), (key(2), body(2))]
+
+
+class InterruptAfterCommit(sqlite3.Connection):
+    def execute(self, sql, *args):
+        cursor = super().execute(sql, *args)
+        if sql == "COMMIT":
+            raise KeyboardInterrupt
+        return cursor
+
+
+def test_an_interrupt_after_a_commit_stays_an_interrupt_and_the_write_stays(home):
+    opened = Store.open(home)
+    record = saved(opened)
+    opened.close()
+    path = home / "library.sqlite3"
+    db = sqlite3.connect(path, autocommit=True, factory=InterruptAfterCommit)
+    interrupted = Store(path, db)
+
+    with pytest.raises(KeyboardInterrupt):
+        interrupted.save_body(record.id, key(1), body(1), NOW)
+    db.close()
+
+    assert [row[5] for row in chapter_rows(home, record.id)] == [
+        "done",
+        "pending",
+        "pending",
+    ]
+
+
+@pytest.mark.parametrize("complete", [True, False])
+@pytest.mark.parametrize(
+    "placed",
+    [{1: ref(1), 2: ref(2), 3: ref(1)}, {1: ref(1), 2: ref(9), 3: ref(9)}],
+    ids=["a stored key twice", "a new key twice"],
+)
+def test_sync_toc_refuses_a_list_with_a_key_at_two_positions(
+    store, home, placed, complete
+):
+    record = saved(store)
+    before = all_rows(home)
+
+    with pytest.raises(ValueError, match="two positions"):
+        store.sync_toc(record.id, placed, complete=complete)
+
+    assert all_rows(home) == before
+
+
+def test_only_a_library_that_cannot_be_opened_or_read_is_called_unusable(store, home):
+    record = saved(store)
+    texts = []
+    for call in (
+        lambda: store.save_body(record.id, "/nowhere", "<p>x</p>", NOW),
+        lambda: store.save_novel(a_novel(title="The Lantern Keeper"), 3, NOW),
+    ):
+        with pytest.raises(StoreError) as caught:
+            call()
+        texts.append(str(caught.value))
+    store.save_novel(a_novel(url="https://other.test/lantern.html"), 3, NOW)
+    with pytest.raises(StoreError) as caught:
+        store.novel_for("lantern archivist")
+    texts.append(str(caught.value))
+
+    assert texts == [
+        f"The library has no chapter /nowhere of novel {record.id}.",
+        (
+            f"The library has {URL} with the title 'The Lantern Archivist' from"
+            " novelfull, not 'The Lantern Keeper' from novelfull."
+        ),
+        "The text 'lantern archivist' matches more than one novel in the library.",
+    ]
+    later = home.parent / "later"
+    plain_database(later, "CREATE TABLE novel(id INTEGER)", "PRAGMA user_version = 2")
+    with pytest.raises(StoreError) as caught:
+        Store.open(later)
+    assert str(caught.value) == (
+        f"The library {later / 'library.sqlite3'} cannot be used."
+        " A later version of lightnovel-get made it."
+    )
+    assert caught.value.path == later / "library.sqlite3"
 
 
 def test_a_home_that_is_a_file_is_refused(home):

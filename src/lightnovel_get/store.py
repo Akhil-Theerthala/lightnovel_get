@@ -99,7 +99,7 @@ class Shifted(Exception):
 
 class StoreError(Exception):
     def __init__(self, path: Path, reason: str) -> None:
-        super().__init__(f"The library {path} cannot be used. {reason}")
+        super().__init__(reason)
         self.path = path
         self.reason = reason
 
@@ -116,7 +116,9 @@ class Store:
             home.mkdir(parents=True, exist_ok=True)
             db = sqlite3.connect(path, autocommit=True)
         except (OSError, sqlite3.Error) as error:
-            raise StoreError(path, f"It cannot be opened: {error}.") from error
+            raise StoreError(
+                path, f"The library {path} cannot be opened: {error}."
+            ) from error
         store = cls(path, db)
         try:
             store._prepare()
@@ -131,11 +133,9 @@ class Store:
             with self._write():
                 version = self._value("PRAGMA user_version")
                 if version > VERSION:
-                    raise StoreError(
-                        self._path, "A later version of lightnovel-get made it."
-                    )
+                    raise self._unusable("A later version of lightnovel-get made it.")
                 if version == 0 and self._value("SELECT count(*) FROM sqlite_schema"):
-                    raise StoreError(self._path, "It is not a lightnovel-get library.")
+                    raise self._unusable("It is not a lightnovel-get library.")
                 if version == 0:
                     for statement in _SCHEMA:
                         self._db.execute(statement)
@@ -152,7 +152,7 @@ class Store:
         try:
             yield
         except sqlite3.Error as error:
-            raise StoreError(self._path, f"SQLite says: {error}.") from error
+            raise self._unusable(f"SQLite says: {error}.") from error
 
     @contextmanager
     def _write(self) -> Iterator[None]:
@@ -177,8 +177,13 @@ class Store:
     def _value(self, sql: str, *args: object) -> Any:
         return self._rows(sql, *args)[0][0]
 
+    def _unusable(self, reason: str) -> StoreError:
+        return StoreError(
+            self._path, f"The library {self._path} cannot be used. {reason}"
+        )
+
     def _missing(self, what: str) -> StoreError:
-        return StoreError(self._path, f"It has no {what}.")
+        return StoreError(self._path, f"The library has no {what}.")
 
     def novels(self) -> list[NovelRecord]:
         return [_record(row) for row in self._rows(f"{_NOVEL} ORDER BY id")]
@@ -199,7 +204,8 @@ class Store:
         )
         if len(ids) > 1:
             raise StoreError(
-                self._path, f"The text {text!r} matches more than one novel."
+                self._path,
+                f"The text {text!r} matches more than one novel in the library.",
             )
         return next((record for record in records if record.id in ids), None)
 
@@ -234,7 +240,7 @@ class Store:
             elif tuple(rows[0]) != (novel.title, novel.source):
                 raise StoreError(
                     self._path,
-                    f"It has {novel.url} with the title {rows[0][0]!r} from"
+                    f"The library has {novel.url} with the title {rows[0][0]!r} from"
                     f" {rows[0][1]}, not {novel.title!r} from {novel.source}.",
                 )
             else:
@@ -247,8 +253,8 @@ class Store:
     def save_cover(self, novel_id: int, url: str, cover: Cover | None) -> None:
         with self._write():
             changed = self._db.execute(
-                "UPDATE novel SET cover_url = ?, cover = ?, cover_media_type = ?"
-                " WHERE id = ?",
+                "UPDATE novel SET cover_url = ?, cover = coalesce(?, cover),"
+                " cover_media_type = coalesce(?, cover_media_type) WHERE id = ?",
                 (
                     url,
                     cover.data if cover else None,
@@ -276,6 +282,8 @@ class Store:
     def sync_toc(
         self, novel_id: int, placed: Mapping[int, ChapterRef], complete: bool
     ) -> TocDiff:
+        if len({ref.key for ref in placed.values()}) != len(placed):
+            raise ValueError("The list has a chapter key at two positions.")
         with self._write():
             stored: dict[str, tuple[int | None, State]] = {
                 key: (position, State(state))
@@ -386,12 +394,12 @@ class Store:
             data = zlib.decompress(raw)
             text = data.decode()
         except (zlib.error, UnicodeDecodeError) as error:
-            raise StoreError(
-                self._path, f"The text of chapter {key} does not expand: {error}."
+            raise self._unusable(
+                f"The text of chapter {key} does not expand: {error}."
             ) from error
         if hashlib.sha256(data).hexdigest() != sha256:
-            raise StoreError(
-                self._path, f"The text of chapter {key} does not agree with its sha256."
+            raise self._unusable(
+                f"The text of chapter {key} does not agree with its sha256."
             )
         return text
 
