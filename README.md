@@ -81,7 +81,7 @@ To continue with the remaining chapters, run this command:
 lightnovel-get https://novelfull.com/martial-world.html --chapters '37-40, 60, 100-2276'
 ```
 
-The tool tries a timeout, a failed connection, HTTP 429, and HTTP 5xx three more times. Before each new try, it waits 1, 2, and then 4 seconds. An HTTP 429 or 503 answer can ask for a different wait in its `Retry-After` header. The tool reads that value as a whole number of seconds, or as an HTTP date when the answer also has a `Date` header. For each other value, the tool uses its own waits. When the site asks for a wait, the tool waits that time and shows the wait:
+For a page or a cover, the tool tries a timeout, a failed connection, HTTP 429, and HTTP 5xx three more times. Before each new try, it waits 1, 2, and then 4 seconds. An HTTP 429 or 503 answer can ask for a different wait in its `Retry-After` header. The tool reads that value as a whole number of seconds, or as an HTTP date when the answer also has a `Date` header. For each other value, the tool uses its own waits. When the site asks for a wait, the tool waits that time and shows the wait:
 
 ```text
 novelfull.com asks for a wait of 30 seconds.
@@ -89,7 +89,7 @@ novelfull.com asks for a wait of 30 seconds.
 
 A wait of more than 120 seconds stops the download.
 
-Two kinds of answer that the HTTP client cannot read get no second try: a body that does not match its `Content-Encoding` header, and a `Content-Length` header with two different values. For them, the message says `the site sent an answer that the tool cannot read`.
+Three kinds of answer that the tool cannot read get no second try: a body that does not match a `Content-Encoding` header of `gzip`, `x-gzip` or `deflate`, a `Content-Length` header with two different values, and an answer with a status from 101 to 199, such as `103 Early Hints`. For them, the message says `the site sent an answer that the tool cannot read`. After a status from 101 to 199, the tool does not use that connection again. The tool does not decode a different `Content-Encoding` value, such as `br` or `zstd`. It reads the bytes as they came.
 
 The interval is for each host name. The tool reads one robots.txt file for each scheme, host name and port, before the first request to them. Thus `http://novelfull.com` and `https://novelfull.com` have two robots.txt files and one interval. The default port of a scheme (80 for `http`, 443 for `https`) is the same as no port. When two robots.txt files of one host name give two `Crawl-delay` values, the tool uses the longer one. A host name with a dot at its end is the same host name. Thus `novelfull.com.` and `novelfull.com` have one interval and, for each scheme and port, one robots.txt file.
 
@@ -111,7 +111,7 @@ The tool stops at once, with no second try, when it finds one of these. The cove
 | A redirect to a login address | `novelfull.com asks for a login. This tool does not log in.` |
 | A robots.txt rule for the address | `The robots.txt file of novelfull.com does not permit this address. The tool stops.` |
 | A robots.txt file that the site cannot send (HTTP 5xx or no connection) | `The robots.txt file of novelfull.com could not be read: HTTP 503. The tool stops.` |
-| A robots.txt answer with a body that does not match its `Content-Encoding` header, or with two different `Content-Length` values | `The robots.txt file of novelfull.com could not be read: the site sent an answer that the tool cannot read. The tool stops.` |
+| A robots.txt answer that the tool cannot read: a body that does not match a `Content-Encoding` header of `gzip`, `x-gzip` or `deflate`, two different `Content-Length` values, or a status from 101 to 199, such as `103 Early Hints` | `The robots.txt file of novelfull.com could not be read: the site sent an answer that the tool cannot read. The tool stops.` |
 | A robots.txt file that the tool cannot use | `The robots.txt file of novelfull.com could not be read: the tool cannot use the content of the file. The tool stops.` |
 | A `Crawl-delay` of more than 120 seconds | `The robots.txt file of novelfull.com asks for more than 120 seconds between two requests. The tool stops.` |
 
