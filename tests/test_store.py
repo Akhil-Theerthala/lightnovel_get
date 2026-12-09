@@ -1,5 +1,6 @@
 import gc
 import hashlib
+import itertools
 import os
 import signal
 import sqlite3
@@ -89,6 +90,12 @@ def store(home: Path) -> Iterator[Store]:
     opened = Store.open(home)
     yield opened
     opened.close()
+
+
+def read_bodies(store: Store, novel_id: int) -> list[tuple[str, str]]:
+    items = list(itertools.islice(store.bodies(novel_id), 10_001))
+    assert len(items) <= 10_000, "bodies gave more than 10000 items"
+    return items
 
 
 def connect(home: Path) -> sqlite3.Connection:
@@ -200,7 +207,7 @@ def test_a_second_open_keeps_the_stored_novel(home):
     again = Store.open(home)
     try:
         assert again.novels() == [record]
-        assert list(again.bodies(record.id)) == [(key(1), body(1))]
+        assert read_bodies(again, record.id) == [(key(1), body(1))]
     finally:
         again.close()
 
@@ -318,7 +325,7 @@ def test_save_body_sets_state_and_text_in_one_transaction(store, home):
     assert len(done[6]) < len(text.encode())
     assert done[7] == hashlib.sha256(text.encode()).hexdigest()
     assert done[10] == "2026-12-01T09:30:00+00:00"
-    assert list(store.bodies(record.id)) == [(key(2), text)]
+    assert read_bodies(store, record.id) == [(key(2), text)]
 
 
 def test_save_body_again_replaces_the_text(store, home):
@@ -327,7 +334,7 @@ def test_save_body_again_replaces_the_text(store, home):
 
     store.save_body(record.id, key(1), body(1, 2), LATER)
 
-    assert list(store.bodies(record.id)) == [(key(1), body(1, 2))]
+    assert read_bodies(store, record.id) == [(key(1), body(1, 2))]
     assert chapter_rows(home, record.id)[0][10] == "2026-12-02T18:05:07+00:00"
 
 
@@ -337,7 +344,7 @@ def test_bodies_gives_each_done_chapter_in_seq_order(store):
         store.save_body(record.id, key(n), body(n), NOW)
     store.sync_toc(record.id, numbered(130, *range(1, 130)), complete=True)
 
-    assert list(store.bodies(record.id)) == [
+    assert read_bodies(store, record.id) == [
         (key(n), body(n)) for n in (1, 3, 57, 120, 130)
     ]
 
@@ -357,7 +364,7 @@ def test_a_write_during_a_read_of_the_bodies_does_not_fail(store, home):
     store.save_failure(record.id, key(121), "the first process")
     store.save_body(record.id, key(2), body(2, 3), NOW)
 
-    assert len(list(bodies)) == 119
+    assert len(list(itertools.islice(bodies, 200))) == 119
     assert store.chapters(record.id)[120].state is State.FAILED
     assert store.novels()[0].book_fingerprint == "fingerprint-2"
 
@@ -516,7 +523,7 @@ def test_a_done_chapter_stays_done_when_the_list_drops_it(store, home):
         (key(3), 3, 2, "pending"),
         (key(4), 4, 3, "pending"),
     ]
-    assert list(store.bodies(record.id)) == [(key(2), body(2))]
+    assert read_bodies(store, record.id) == [(key(2), body(2))]
     assert store.snapshot(record.id) == {1: key(1), 2: key(3), 3: key(4)}
     assert store.chapters(record.id)[1].position is None
 
@@ -1021,7 +1028,7 @@ def test_a_damaged_file_is_refused_and_kept(home):
         damaged = Store.open(home)
         try:
             damaged.chapters(record.id)
-            list(damaged.bodies(record.id))
+            read_bodies(damaged, record.id)
         finally:
             damaged.close()
 
