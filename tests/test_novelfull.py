@@ -234,6 +234,11 @@ UNREADABLE = "the tool cannot read the address"
             "the address does not start with http:// or https://",
         ),
         (None, "https://novelfull.com:abc/x.html", UNREADABLE),
+        (
+            LOCAL_SITE,
+            f"http://127.0.0.1:abc{TYPED_PATH}?page=2#top",
+            UNREADABLE,
+        ),
     ],
 )
 def test_a_typed_address_that_the_fetch_client_refuses_is_refused_with_no_request(
@@ -250,7 +255,8 @@ def test_a_typed_address_that_the_fetch_client_refuses_is_refused_with_no_reques
     code = main([typed, "-o", str(tmp_path)], make_sources=make_sources)
 
     assert code == 1
-    assert capsys.readouterr().err == f"The request for {typed} failed: {reason}.\n"
+    address = typed.split("?")[0]
+    assert capsys.readouterr().err == f"The request for {address} failed: {reason}.\n"
     assert session.urls == []
     assert list(tmp_path.iterdir()) == []
 
@@ -797,6 +803,7 @@ def test_a_repeated_or_missing_link_numbers_the_chapters_with_no_gap_to_the_end_
     assert shown.err == ""
     saved = last - first + 1
     assert shown.out.splitlines()[-1].startswith(f"Saved {path} ({saved} chapters, ")
+    assert f" {saved}/{saved} " in shown.out
     assert list_requests(fetcher) == [pages.list_url(page) for page in list_pages]
     chapter_requests = [url for url in fetcher.requests if "/chapter-" in url]
     assert len(chapter_requests) == saved
@@ -813,12 +820,48 @@ def test_a_selection_after_the_end_of_the_list_is_a_usage_error(
 
     assert code == 2
     assert list(tmp_path.iterdir()) == []
-    err = capsys.readouterr().err
-    assert err.startswith("usage: lightnovel-get ")
-    assert err.endswith(
+    shown = capsys.readouterr()
+    assert shown.err.startswith("usage: lightnovel-get ")
+    assert shown.err.endswith(
         "lightnovel-get: error: --chapters: The selection has no chapter in 1-119.\n"
     )
+    assert shown.out.splitlines()[-1].startswith("╰")
     assert fetcher.requests == [pages.list_url(1), pages.list_url(3)]
+
+
+def test_a_selection_on_one_middle_list_page_reads_only_that_list_page(
+    tmp_path, no_terminal
+):
+    code, fetcher = run_command(
+        pages.site(200), pages.NOVEL_URL, "-c", "51-60", "-o", str(tmp_path)
+    )
+
+    assert code == 0
+    assert list_requests(fetcher) == [
+        pages.list_url(1),
+        pages.list_url(4),
+        pages.list_url(2),
+    ]
+
+
+def test_a_stop_after_a_repeated_link_gives_the_rest_of_the_selection_to_continue(
+    tmp_path, capsys, no_terminal
+):
+    site = pages.site(120)
+    link_to_the_chapter_before(site, 70)
+    del site[pages.chapter_url(81)]
+
+    code, _ = run_command(site, pages.NOVEL_URL, "-c", "all", "-o", str(tmp_path))
+
+    assert code == 1
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [
+        "The Lantern Archivist (1-79).epub"
+    ]
+    err = capsys.readouterr().err
+    assert f"Chapter 80 stopped the run. The page {pages.chapter_url(81)} " in err
+    assert err.endswith(
+        f"lightnovel-get {pages.NOVEL_URL} --chapters 80-120 --output {tmp_path}\n"
+    )
 
 
 def test_a_file_name_of_the_output_is_kept_when_the_list_ends_before_the_count(

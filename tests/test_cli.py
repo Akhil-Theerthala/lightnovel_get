@@ -871,6 +871,20 @@ def test_terminal_prompts_for_the_novel_and_the_chapters(
     assert "'9-3' is not valid" in output.err
 
 
+def test_terminal_asks_again_for_a_selection_past_the_last_chapter(
+    tmp_path, capsys, monkeypatch, type_answers
+):
+    monkeypatch.chdir(tmp_path)
+    source = FakeSource()
+    type_answers("13", "12")
+
+    code = run(source, NOVEL_URL)
+
+    assert code == 0
+    assert epub_files(tmp_path) == ["Dust and Brass (12).epub"]
+    assert "The selection has no chapter in 1-12." in capsys.readouterr().err
+
+
 def test_terminal_chapter_prompt_defaults_to_all(tmp_path, monkeypatch, type_answers):
     monkeypatch.chdir(tmp_path)
     source = FakeSource(count=2)
