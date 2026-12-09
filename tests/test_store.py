@@ -1413,6 +1413,29 @@ def test_an_interrupt_after_a_commit_stays_an_interrupt_and_the_write_stays(home
     ]
 
 
+def test_save_body_sets_each_column_of_the_row_in_its_first_commit(home):
+    opened = Store.open(home)
+    record = saved(opened)
+    opened.close()
+    path = home / "library.sqlite3"
+    db = sqlite3.connect(path, autocommit=True, factory=InterruptAfterCommit)
+    interrupted = Store(path, db)
+    text = body(2, 5)
+
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            interrupted.save_body(record.id, key(2), text, LATER)
+        row = chapter_rows(home, record.id)[1]
+    finally:
+        db.close()
+
+    assert row[0] == key(2)
+    assert row[5] == "done"
+    assert zlib.decompress(row[6]).decode() == text
+    assert row[7] == hashlib.sha256(text.encode()).hexdigest()
+    assert row[10] == "2026-12-02T18:05:07+00:00"
+
+
 @pytest.mark.parametrize("complete", [True, False])
 @pytest.mark.parametrize(
     "placed",
