@@ -1025,6 +1025,15 @@ def test_the_text_rule_takes_punctuation_and_symbols_as_spaces_and_keeps_marks_a
     assert found.novel.title == title
 
 
+def test_the_text_rule_removes_one_leading_article(store):
+    store.save_novel(a_novel(LANTERN), 3, NOW)
+
+    found = store.novel_for("a lantern archivist")
+
+    assert found is not None and found.novel.title == LANTERN
+    assert store.novel_for("the the lantern archivist") is None
+
+
 def test_remember_writes_the_text_in_its_plain_form(store, home):
     record = store.save_novel(a_novel(), 3, NOW)
 
