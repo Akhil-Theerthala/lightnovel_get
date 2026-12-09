@@ -494,6 +494,116 @@ def test_sync_toc_complete_with_new_keys_at_the_end_inserts_none(store):
     assert diff == TocDiff(added=(4, 5), inserted=(), unlocked=(), gone=0)
 
 
+PAGES_1_AND_3 = (*range(1, 51), *range(101, 121))
+ALL_120 = tuple(range(1, 121))
+X, Y = 500, 501
+
+
+@pytest.mark.parametrize(
+    ("stored", "placed", "complete", "added", "inserted"),
+    [
+        pytest.param(
+            PAGES_1_AND_3,
+            numbered(*ALL_120),
+            True,
+            tuple(range(51, 101)),
+            (),
+            id="A1 a full list fills a gap of the store",
+        ),
+        pytest.param(
+            PAGES_1_AND_3,
+            {p: ref(p) for p in range(51, 101)},
+            False,
+            tuple(range(51, 101)),
+            (),
+            id="A2 a partial list fills a gap of the store",
+        ),
+        pytest.param(
+            PAGES_1_AND_3,
+            numbered(*range(1, 40), X, *range(40, 121)),
+            True,
+            (40, *range(52, 102)),
+            (40,),
+            id="A3 a new key in page 1 and a gap of the store",
+        ),
+        pytest.param(
+            ALL_120,
+            numbered(*range(1, 40), X, *range(41, 121)),
+            True,
+            (40,),
+            (),
+            id="A4 a new key in place of a stored key",
+        ),
+        pytest.param(
+            ALL_120,
+            numbered(*range(1, 127)),
+            True,
+            tuple(range(121, 127)),
+            (),
+            id="A5 new keys at the end",
+        ),
+        pytest.param(
+            ALL_120,
+            numbered(X, *ALL_120),
+            True,
+            (1,),
+            (1,),
+            id="A6 a new key at position 1",
+        ),
+        pytest.param(
+            ALL_120,
+            numbered(*range(1, 40), X, Y, *range(40, 121)),
+            True,
+            (40, 41),
+            (40, 41),
+            id="A7 two new keys before position 40",
+        ),
+        pytest.param(
+            ALL_120,
+            numbered(*range(1, 40), X, *range(40, 121)),
+            True,
+            (40,),
+            (40,),
+            id="A8 a new key before position 40",
+        ),
+    ],
+)
+def test_inserted_is_a_new_key_between_two_stored_neighbours(
+    store, stored, placed, complete, added, inserted
+):
+    record = store.save_novel(a_novel(), 120, NOW)
+    store.sync_toc(record.id, {p: ref(p) for p in stored}, complete=False)
+
+    diff = store.sync_toc(record.id, placed, complete=complete)
+
+    assert (diff.added, diff.inserted) == (added, inserted)
+
+
+@pytest.mark.parametrize(
+    ("listed", "added", "inserted"),
+    [
+        pytest.param((1, 2, 3, X, 4, 5), (4,), (4,), id="after a key with no position"),
+        pytest.param(
+            (1, 2, X, 3, 4, 5), (3,), (3,), id="before a key with no position"
+        ),
+        pytest.param((1, 2, X, Y, 4, 5), (3, 4), (3, 4), id="two between neighbours"),
+        pytest.param((X, 2, 4, 5), (1,), (), id="first, before old position 2"),
+        pytest.param(
+            (1, X, Y, 4, 5), (2, 3), (), id="two between old positions 1 and 3"
+        ),
+    ],
+)
+def test_inserted_needs_old_neighbours_that_were_next_to_each_other(
+    store, listed, added, inserted
+):
+    record = saved(store, 5)
+    store.sync_toc(record.id, numbered(1, 2, 4, 5), complete=True)
+
+    diff = store.sync_toc(record.id, numbered(*listed), complete=True)
+
+    assert (diff.added, diff.inserted) == (added, inserted)
+
+
 def test_sync_toc_complete_writes_the_new_title_and_address_of_a_stored_key(
     store, home
 ):
@@ -612,7 +722,7 @@ def test_sync_toc_partial_writes_only_the_given_positions(store, home):
     ]
 
 
-def test_sync_toc_partial_marks_a_new_key_before_a_stored_chapter_as_inserted(store):
+def test_sync_toc_partial_marks_no_new_key_as_inserted(store):
     record = store.save_novel(a_novel(), 5, NOW)
     store.sync_toc(record.id, {1: ref(1), 5: ref(5)}, complete=False)
 
@@ -620,7 +730,7 @@ def test_sync_toc_partial_marks_a_new_key_before_a_stored_chapter_as_inserted(st
         record.id, {3: ref(3, Access.LOCKED), 4: ref(4)}, complete=False
     )
 
-    assert diff == TocDiff(added=(3, 4), inserted=(3, 4), unlocked=(), gone=0)
+    assert diff == TocDiff(added=(3, 4), inserted=(), unlocked=(), gone=0)
 
 
 def test_sync_toc_partial_gives_the_unlocked_positions(store):

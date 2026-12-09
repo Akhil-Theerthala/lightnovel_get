@@ -298,11 +298,10 @@ class Store:
                 )
             else:
                 _check_in_step(stored, placed)
-            first_new = self._value(
+            seq = self._value(
                 "SELECT coalesce(max(seq), 0) + 1 FROM chapter WHERE novel_id = ?",
                 novel_id,
             )
-            seq = first_new
             added: list[int] = []
             unlocked: list[int] = []
             for position, ref in sorted(placed.items()):
@@ -324,16 +323,10 @@ class Store:
                     )
                     seq += 1
                     added.append(position)
-            last_stored = self._value(
-                "SELECT coalesce(max(position), 0) FROM chapter"
-                " WHERE novel_id = ? AND seq < ?",
-                novel_id,
-                first_new,
-            )
             listed = {ref.key for ref in placed.values()}
             return TocDiff(
                 added=tuple(added),
-                inserted=tuple(p for p in added if p < last_stored),
+                inserted=_inserted(stored, placed),
                 unlocked=tuple(unlocked),
                 gone=len(stored.keys() - listed) if complete else 0,
             )
@@ -447,6 +440,23 @@ def _check_in_step(
             raise Shifted(
                 f"The store has {at[position]} at {position}, the site has {ref.key}."
             )
+
+
+def _inserted(
+    stored: Mapping[str, tuple[int | None, State]], placed: Mapping[int, ChapterRef]
+) -> tuple[int, ...]:
+    inserted: list[int] = []
+    gap: list[int] = []
+    earlier = 0
+    for position, ref in sorted(placed.items()):
+        if ref.key not in stored:
+            gap.append(position)
+        elif (old := stored[ref.key][0]) is not None:
+            if old == earlier + 1:
+                inserted += gap
+            gap = []
+            earlier = old
+    return tuple(inserted)
 
 
 def _record(row: Any) -> NovelRecord:
