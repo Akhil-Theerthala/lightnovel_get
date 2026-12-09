@@ -7,7 +7,9 @@ from lightnovel_get.model import (
     Listed,
     Paged,
     SelectionError,
+    State,
     format_ranges,
+    on_listed,
     toc_total,
 )
 
@@ -121,3 +123,49 @@ def test_paged_tocs_with_other_page_readers_are_equal():
 
     assert Paged(50, 1, refs, refs, lambda page: ()) == Paged(50, 1, refs, refs, print)
     assert "read_page" not in repr(Paged(50, 1, refs, refs, print))
+
+
+@pytest.mark.parametrize(
+    ("before", "access", "after"),
+    [
+        (None, Access.FREE, State.PENDING),
+        (State.PENDING, Access.FREE, State.PENDING),
+        (State.LOCKED, Access.FREE, State.PENDING),
+        (State.FAILED, Access.FREE, State.FAILED),
+        (State.DONE, Access.FREE, State.DONE),
+        (None, Access.LOCKED, State.LOCKED),
+        (State.PENDING, Access.LOCKED, State.LOCKED),
+        (State.FAILED, Access.LOCKED, State.LOCKED),
+        (State.LOCKED, Access.LOCKED, State.LOCKED),
+        (State.DONE, Access.LOCKED, State.DONE),
+    ],
+)
+def test_on_listed_follows_the_table(before, access, after):
+    assert on_listed(before, access) is after
+
+
+def test_states_have_the_names_of_the_store():
+    assert [state.value for state in State] == ["pending", "done", "locked", "failed"]
+
+
+@pytest.mark.parametrize(
+    ("text", "label", "is_open"),
+    [
+        ("all", "all", True),
+        ("1-", "all", True),
+        ("1-50, 60, 100-", "1-50, 60, 100-", True),
+        ("100-", "100-", True),
+        ("5, 100-", "5, 100-", True),
+        ("100-, 5", "100-, 5", False),
+        ("-20", "1-20", False),
+        ("7", "7", False),
+        (" 3 - 4 ,9", "3-4, 9", False),
+        ("1-1", "1", False),
+    ],
+)
+def test_selection_label_and_is_open(text, label, is_open):
+    selection = ChapterSelection.parse(text)
+
+    assert selection.label() == label
+    assert selection.is_open is is_open
+    assert ChapterSelection.parse(label) == selection

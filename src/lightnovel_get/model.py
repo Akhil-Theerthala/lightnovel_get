@@ -70,6 +70,23 @@ def toc_total(toc: Toc) -> int:
             return (count - 1) * size + len(last)
 
 
+class State(StrEnum):
+    PENDING = "pending"
+    DONE = "done"
+    LOCKED = "locked"
+    FAILED = "failed"
+
+
+def on_listed(state: State | None, access: Access) -> State:
+    if state is State.DONE:
+        return State.DONE
+    if access is Access.LOCKED:
+        return State.LOCKED
+    if state is State.FAILED:
+        return State.FAILED
+    return State.PENDING
+
+
 @dataclass(frozen=True)
 class Cover:
     data: bytes
@@ -108,6 +125,18 @@ class ChapterSelection:
         if not numbers:
             raise SelectionError(f"The selection has no chapter in 1-{count}.")
         return numbers
+
+    def label(self) -> str:
+        if self.spans == ((1, None),):
+            return "all"
+        return ", ".join(
+            str(start) if start == end else f"{start}-{'' if end is None else end}"
+            for start, end in self.spans
+        )
+
+    @property
+    def is_open(self) -> bool:
+        return self.spans[-1][1] is None
 
 
 def _parse_span(item: str) -> tuple[int, int | None]:
