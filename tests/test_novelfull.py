@@ -1048,7 +1048,7 @@ def test_a_selection_that_needs_no_middle_list_page_does_not_read_one_with_more_
 
 
 @pytest.mark.parametrize("chapters", ["all", "1-10", "101-110"])
-def test_a_last_list_page_with_more_links_than_the_page_size_stops_before_each_chapter(
+def test_a_last_list_page_with_more_links_than_the_page_size_stops_before_any_chapter(
     tmp_path, capsys, no_terminal, chapters
 ):
     site = pages.site(120)
