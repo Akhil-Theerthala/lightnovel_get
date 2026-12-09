@@ -1135,6 +1135,29 @@ def test_a_typed_address_with_a_character_that_is_not_printable_shows_a_replacem
     )
 
 
+SPACES_AND_JOINERS = "\u00a0\u3000\u2009\u200c" + "\U0001f469\u200d\U0001f4bb"
+
+
+def test_a_space_or_a_joiner_reaches_the_screen_as_it_is(tmp_path, screen):
+    novel = a_novel(
+        title="Dust" + SPACES_AND_JOINERS + "Brass",
+        authors=("Mira" + SPACES_AND_JOINERS + "Vale",),
+    )
+    source = FakeSource(novel, titles={1: "Gear" + SPACES_AND_JOINERS + "1"})
+
+    code = run(source, NOVEL_URL, "-c", "1", "-o", str(tmp_path))
+
+    shown = screen()
+    assert code == 0
+    assert REPLACEMENT not in shown
+    for text in (
+        "Dust" + SPACES_AND_JOINERS + "Brass",
+        "Mira" + SPACES_AND_JOINERS + "Vale",
+        "Gear" + SPACES_AND_JOINERS + "1",
+    ):
+        assert text in shown
+
+
 def test_printable_text_reaches_the_screen_unchanged(tmp_path, screen):
     novel = a_novel(title="Café [Brass] 夜灯", authors=("Mira Okonkwo-Vale", "夜灯"))
     source = FakeSource(novel, titles={1: "Gear «1» — 夜"})

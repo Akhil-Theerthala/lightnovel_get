@@ -4,6 +4,7 @@ import argparse
 import re
 import shlex
 import sys
+import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -63,6 +64,7 @@ PROG = "lightnovel-get"
 DEFAULT_DELAY = 1.0
 
 _ILLEGAL_IN_FILE_NAMES = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_JOINERS = "\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}"
 
 
 Stop = FetchError | SourceError | KeyboardInterrupt
@@ -484,6 +486,14 @@ def _say(console: Console, message: str, style: str | None = None) -> None:
 
 def _printable(text: str) -> str:
     return "".join(
-        character if character.isprintable() else "\N{REPLACEMENT CHARACTER}"
+        character if _shown(character) else "\N{REPLACEMENT CHARACTER}"
         for character in text
+    )
+
+
+def _shown(character: str) -> bool:
+    return (
+        character.isprintable()
+        or unicodedata.category(character) == "Zs"
+        or character in _JOINERS
     )
