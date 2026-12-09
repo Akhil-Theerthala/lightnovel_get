@@ -176,6 +176,15 @@ def test_novel_url_is_canonical(typed):
     ]
 
 
+def test_novel_address_with_a_query_is_normalized():
+    source, fetcher = source_with(pages.site(60))
+
+    novel, _ = source.novel(pages.NOVEL_URL + "?page=2#list-chapter")
+
+    assert novel.url == pages.NOVEL_URL
+    assert fetcher.requests[0] == pages.NOVEL_URL
+
+
 def test_novel_url_takes_the_scheme_and_host_of_the_source_address():
     fetcher = FakeFetcher(
         {"http://127.0.0.1:8123/x.html": pages.novel_page(first=1, last=2)}
@@ -491,7 +500,9 @@ SITE_COVER = (
 
 
 def without_the_site_cover(site: dict[str, str]) -> dict[str, str]:
-    return {url: html.replace(SITE_COVER, "") for url, html in site.items()}
+    pages = {url: html.replace(SITE_COVER, "") for url, html in site.items()}
+    assert not any("/uploads/thumbs/" in html for html in pages.values())
+    return pages
 
 
 def run_command(site: dict[str, str], *argv: str) -> tuple[int, FakeFetcher]:
