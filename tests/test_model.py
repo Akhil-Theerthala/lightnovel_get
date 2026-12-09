@@ -156,7 +156,7 @@ def test_states_have_the_names_of_the_store():
         ("1-50, 60, 100-", "1-50, 60, 100-", True),
         ("100-", "100-", True),
         ("5, 100-", "5, 100-", True),
-        ("100-, 5", "100-, 5", False),
+        ("100-, 5", "100-, 5", True),
         ("-20", "1-20", False),
         ("7", "7", False),
         (" 3 - 4 ,9", "3-4, 9", False),
@@ -169,3 +169,21 @@ def test_selection_label_and_is_open(text, label, is_open):
     assert selection.label() == label
     assert selection.is_open is is_open
     assert ChapterSelection.parse(label) == selection
+
+
+@pytest.mark.parametrize(
+    ("text", "is_open"),
+    [
+        ("100-, 5", True),
+        ("5, 100-", True),
+        ("all", True),
+        ("100-", True),
+        ("1-", True),
+        ("1-50", False),
+        ("-20", False),
+        ("7", False),
+        ("1-50, 60", False),
+    ],
+)
+def test_a_selection_is_open_when_any_span_has_no_end(text, is_open):
+    assert ChapterSelection.parse(text).is_open is is_open

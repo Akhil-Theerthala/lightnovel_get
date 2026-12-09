@@ -136,7 +136,7 @@ class ChapterSelection:
 
     @property
     def is_open(self) -> bool:
-        return self.spans[-1][1] is None
+        return any(end is None for _, end in self.spans)
 
 
 def _parse_span(item: str) -> tuple[int, int | None]:
