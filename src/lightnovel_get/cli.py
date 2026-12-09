@@ -390,7 +390,6 @@ def _download(
 def _refs(
     novel: Novel, toc: Toc, numbers: Sequence[int]
 ) -> Iterator[tuple[int, ChapterRef]]:
-    """Give the reference of each number in order. A list page is read just before its first chapter."""
     if isinstance(toc, Listed):
         toc = Paged(len(toc.refs), 1, toc.refs, toc.refs, lambda page: ())
     pages = {1: toc.first_page, toc.page_count: toc.last_page}

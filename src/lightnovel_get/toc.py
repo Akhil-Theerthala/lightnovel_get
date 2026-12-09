@@ -12,16 +12,12 @@ def page_of(position: int, page_size: int) -> int:
 def place(
     pages: Mapping[int, Sequence[ChapterRef]], page_size: int
 ) -> dict[int, ChapterRef]:
-    """Number the references of the pages by position, and keep the first reference of a key.
-
-    The count goes on with no gap through pages that follow each other. A page
-    after a page that is not given starts at its first position.
-    """
     placed: dict[int, ChapterRef] = {}
     seen: set[str] = set()
     position = 0
     for page in sorted(pages):
-        if page - 1 not in pages:
+        follows_a_given_page = page - 1 in pages
+        if not follows_a_given_page:
             position = (page - 1) * page_size
         for ref in pages[page]:
             if ref.key not in seen:

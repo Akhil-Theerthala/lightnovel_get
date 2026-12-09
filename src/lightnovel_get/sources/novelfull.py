@@ -163,7 +163,6 @@ def _is_site_notice(div: Tag) -> bool:
 
 
 def _cover_url(src: str, url: str) -> str:
-    # An address that urljoin cannot read goes to the client as the page gives it, and the client refuses it.
     try:
         return urljoin(url, src)
     except ValueError:

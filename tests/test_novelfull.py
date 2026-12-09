@@ -490,11 +490,12 @@ SITE_COVER = (
 )
 
 
+def without_the_site_cover(site: dict[str, str]) -> dict[str, str]:
+    return {url: html.replace(SITE_COVER, "") for url, html in site.items()}
+
+
 def run_command(site: dict[str, str], *argv: str) -> tuple[int, FakeFetcher]:
-    """Run the command on the fake site. The command gets the cover with a real client, so the pages have no site cover."""
-    fetcher = FakeFetcher(
-        {url: html.replace(SITE_COVER, "") for url, html in site.items()}
-    )
+    fetcher = FakeFetcher(without_the_site_cover(site))
     code = main(
         list(argv),
         make_sources=lambda _: (NovelfullSource(fetcher, base_url=pages.BASE),),

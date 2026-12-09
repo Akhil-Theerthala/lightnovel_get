@@ -32,11 +32,11 @@ class Source(Protocol):
         ...
 
     def novel(self, url: str) -> tuple[Novel, Toc]:
-        """Read the novel and its chapter list. Raises FetchError or ParseError."""
+        """Raises FetchError or ParseError."""
         ...
 
     def chapter(self, ref: ChapterRef) -> str:
-        """Give the content element of the chapter as the site sent it. Raises FetchError or ParseError."""
+        """Give the content element of the chapter, not cleaned. Raises FetchError or ParseError."""
         ...
 
     def clean(self, raw: str, url: str) -> str:

@@ -908,7 +908,8 @@ def test_terminal_overwrites_after_a_yes(tmp_path, type_answers):
 
 
 class PagedSource(FakeSource):
-    """Twelve chapters on list pages of five: pages 1, 2 and 3."""
+    PAGE_SIZE = 5
+    PAGE_COUNT = 3
 
     def __init__(self, *, page_failure: BaseException | None = None) -> None:
         super().__init__()
@@ -919,13 +920,16 @@ class PagedSource(FakeSource):
         novel, listed = super().novel(url)
         assert isinstance(listed, Listed)
         refs = listed.refs
-        return novel, Paged(5, 3, refs[:5], refs[10:], self.read_page)
+        size, count = self.PAGE_SIZE, self.PAGE_COUNT
+        last = refs[(count - 1) * size :]
+        return novel, Paged(size, count, refs[:size], last, self.read_page)
 
     def read_page(self, page: int) -> tuple[ChapterRef, ...]:
         self.events.append(f"page {page}")
         if self._page_failure is not None:
             raise self._page_failure
-        return tuple(self.ref(number) for number in range(page * 5 - 4, page * 5 + 1))
+        first = (page - 1) * self.PAGE_SIZE + 1
+        return tuple(self.ref(n) for n in range(first, first + self.PAGE_SIZE))
 
     def chapter(self, ref: ChapterRef) -> str:
         raw = super().chapter(ref)
@@ -1010,11 +1014,11 @@ def test_a_repeated_chapter_key_is_downloaded_one_time(tmp_path, capsys):
 ESC, BEL = chr(27), chr(7)
 NOT_PRINTABLE = (ESC, BEL, chr(0x9B), chr(0x202E), chr(0x2028))
 REPLACEMENT = chr(0xFFFD)
+CSI_SEQUENCE = re.compile(ESC + r"\[[0-9;?]*[A-Za-z]")
 
 
 @pytest.fixture
 def screen(monkeypatch):
-    """What the command writes to a terminal, from both of its consoles."""
     terminal = io.StringIO()
 
     def console(**options: object) -> Console:
@@ -1028,8 +1032,7 @@ def screen(monkeypatch):
     def read() -> str:
         text = terminal.getvalue()
         assert text, "the command wrote nothing to the terminal"
-        # The console moves the cursor and clears lines for the progress bar with CSI sequences.
-        return re.sub(ESC + r"\[[0-9;?]*[A-Za-z]", "", text)
+        return CSI_SEQUENCE.sub("", text)
 
     return read
 
