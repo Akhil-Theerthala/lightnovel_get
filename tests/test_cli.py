@@ -1047,7 +1047,7 @@ RICH_CONTROLS = re.compile(r"(?:^|(?<=[\r\n]))(?:\x1b\[(?:\?25[lh]|2K|1A)|\r)+")
 
 
 def each_escape_is_from_rich(shown: str) -> bool:
-    """Rich writes its controls at the start of a line or after a carriage return."""
+    """An ESC counts as one of rich only in a control at the start of a line or after a carriage return."""
     return ESC not in RICH_CONTROLS.sub("", shown)
 
 
