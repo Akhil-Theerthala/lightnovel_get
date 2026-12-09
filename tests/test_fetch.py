@@ -2636,3 +2636,46 @@ def test_each_character_of_a_redirect_target_that_is_not_printable_becomes_u_fff
         if got != (stop, reason, urls):
             wrong.append(f"U+{ord(block[0]):04X}")
     assert wrong == []
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "date"),
+    [
+        pytest.param("Wed, 09 Dec 0000 08:01:00 GMT", D0, id="retry-after-year-0000"),
+        pytest.param("Wed, 09 Dec 2026 24:00:00 GMT", D0, id="retry-after-hour-24"),
+        pytest.param("Wed, 09 Dec 2026 08:00:60 GMT", D0, id="retry-after-second-60"),
+        pytest.param(D60, "Wed, 09 Dec 0000 08:00:00 GMT", id="date-year-0000"),
+        pytest.param(D60, "Tue, 08 Dec 2026 24:00:00 GMT", id="date-hour-24"),
+        pytest.param(D60, "Wed, 09 Dec 2026 07:59:60 GMT", id="date-second-60"),
+    ],
+)
+def test_a_date_that_python_refuses_counts_as_none(retry_after, date):
+    headers = {"Retry-After": retry_after, "Date": date}
+
+    assert classify(503, headers, PAGE, PAGE, "") == Retry(None)
+
+
+@pytest.mark.parametrize("redirected", ["page", "robots.txt"])
+def test_the_text_of_a_redirect_names_the_target_after_the_join(redirected):
+    redirect = answer(302, location="//reader@a.test/x")
+    first = (answer(404), redirect) if redirected == "page" else (redirect,)
+    fetcher, session = replaced(*first, answer(body=b"late"), delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text("http://novel.test/page")
+
+    reason = (
+        "the site sent a redirect to http://reader@a.test/x,"
+        " and the address has a user name or a password"
+    )
+    if redirected == "page":
+        assert type(raised.value) is FetchError
+        assert raised.value.reason == reason
+        assert session.urls == [
+            "http://novel.test/robots.txt",
+            "http://novel.test/page",
+        ]
+    else:
+        assert type(raised.value) is RobotsError
+        assert raised.value.reason == "could not be read: " + reason
+        assert session.urls == ["http://novel.test/robots.txt"]
