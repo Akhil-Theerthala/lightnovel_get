@@ -14,7 +14,11 @@ from lightnovel_get.sources import (
     source_for,
     source_named,
 )
-from lightnovel_get.sources.novelfull import NovelfullSource
+from lightnovel_get.sources.novelfull import (
+    NovelfullSource,
+    extract_chapter,
+    parse_chapter_content,
+)
 
 
 class FakeFetcher:
@@ -426,3 +430,38 @@ def test_command_shows_the_layout_text_for_a_novel_page_value_that_cannot_be_rea
         in capsys.readouterr().err
     )
     assert fetcher.requests == [pages.NOVEL_URL]
+
+
+CHAPTER_PAGES = [
+    *pages.site(3).values(),
+    pages.chapter_page(["Rain fell on the <em>glass roof</em>.", "Ink &amp; ash."]),
+    pages.chapter_page(
+        ["A&nbsp;space, a &lt;tag&gt; and &#27; and caf\u00e9.", "<br>"]
+    ),
+    pages.chapter_page(["<div><p>Nested</p><div class='ads-x'>ad</div></div>"]),
+    pages.chapter_page([]),
+    pages.chapter_page(["Lost text."], content_id="something-else"),
+]
+
+
+def outcome(read, html: str) -> str:
+    try:
+        return read(html)
+    except ParseError as error:
+        return f"ParseError: {error.reason}"
+
+
+def test_extract_chapter_and_clean_give_what_parse_chapter_content_gives():
+    source, _ = source_with({})
+    url = pages.chapter_url(1)
+
+    def split(html: str) -> str:
+        return source.clean(extract_chapter(html, url), url)
+
+    outcomes = [outcome(split, html) for html in CHAPTER_PAGES]
+
+    assert outcomes == [
+        outcome(lambda html: parse_chapter_content(html, url), html)
+        for html in CHAPTER_PAGES
+    ]
+    assert len(set(outcomes)) == len(CHAPTER_PAGES) - 1

@@ -95,6 +95,29 @@ class NovelfullSource:
             html = parse_chapter_content(self._fetcher.text(link.url), link.url)
             yield Chapter(ChapterRef(number, link.title, link.url), html)
 
+    def clean(self, raw: str, url: str) -> str:
+        content = BeautifulSoup(raw, "lxml").select_one("div#chapter-content")
+        if content is None:
+            raise ParseError(url, "the chapter content was not found")
+        for comment in content.find_all(string=lambda text: isinstance(text, Comment)):
+            comment.extract()
+        for tag in content.find_all(_REMOVED_TAGS):
+            if not tag.decomposed:
+                tag.decompose()
+        for div in content.find_all("div"):
+            if not div.decomposed and (_is_ad(div) or _is_site_notice(div)):
+                div.decompose()
+        # Reversed, so that a block is examined after the blocks inside it are gone.
+        for block in reversed(content.find_all(["p", "div"])):
+            if not block.get_text(strip=True):
+                block.decompose()
+        for tag in content.find_all(True):
+            tag.attrs = {}
+        fragment = content.decode_contents().strip()
+        if not fragment:
+            raise ParseError(url, "the chapter has no text")
+        return fragment
+
 
 def parse_novel_page(html: str, url: str) -> NovelPage:
     soup = BeautifulSoup(html, "lxml")
@@ -117,6 +140,13 @@ def parse_novel_page(html: str, url: str) -> NovelPage:
 
 def parse_chapter_links(html: str, url: str) -> tuple[ChapterLink, ...]:
     return _chapter_links(BeautifulSoup(html, "lxml"), url)
+
+
+def extract_chapter(html: str, url: str) -> str:
+    content = BeautifulSoup(html, "lxml").select_one("div#chapter-content")
+    if content is None:
+        raise ParseError(url, "the chapter content was not found")
+    return str(content)
 
 
 def parse_chapter_content(html: str, url: str) -> str:
