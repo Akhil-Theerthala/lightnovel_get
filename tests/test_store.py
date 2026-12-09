@@ -284,6 +284,17 @@ def test_a_second_open_keeps_the_stored_novel(home):
         ("linux", {"XDG_DATA_HOME": "data"}, "data/lightnovel-get"),
         ("linux", {}, "user/.local/share/lightnovel-get"),
         ("linux", {"XDG_DATA_HOME": ""}, "user/.local/share/lightnovel-get"),
+        (
+            "darwin",
+            {"LIGHTNOVEL_GET_HOME": ""},
+            "user/Library/Application Support/lightnovel-get",
+        ),
+        (
+            "linux",
+            {"LIGHTNOVEL_GET_HOME": "", "XDG_DATA_HOME": "data"},
+            "data/lightnovel-get",
+        ),
+        ("linux", {"LIGHTNOVEL_GET_HOME": ""}, "user/.local/share/lightnovel-get"),
     ],
 )
 def test_default_home_follows_the_variables_and_the_platform(
@@ -298,6 +309,15 @@ def test_default_home_follows_the_variables_and_the_platform(
 
     assert default_home() == tmp_path / expected
     assert list(tmp_path.iterdir()) == []
+
+
+def test_open_makes_a_home_whose_parent_folders_do_not_exist(tmp_path):
+    home = tmp_path / "missing" / "parent" / "home"
+
+    Store.open(home).close()
+
+    with connect(home) as db:
+        assert db.execute("PRAGMA user_version").fetchall() == [(1,)]
 
 
 def test_save_novel_gives_the_record_and_novels_lists_it(store):
