@@ -4,7 +4,7 @@ import argparse
 import re
 import shlex
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -38,12 +38,16 @@ from lightnovel_get.fetch import (
 )
 from lightnovel_get.model import (
     SELECTION_FORMS,
-    Chapter,
+    ChapterRef,
     ChapterSelection,
     Cover,
+    Listed,
     Novel,
+    Paged,
     SelectionError,
+    Toc,
     format_ranges,
+    toc_total,
 )
 from lightnovel_get.sources import (
     ParseError,
@@ -53,6 +57,7 @@ from lightnovel_get.sources import (
     source_for,
     source_named,
 )
+from lightnovel_get.toc import page_of, place
 
 PROG = "lightnovel-get"
 DEFAULT_DELAY = 1.0
@@ -114,7 +119,7 @@ def _run(
 
     try:
         with out.status(Text(_printable(f"Loading {url}"))):
-            novel = source.novel(url)
+            novel, toc = source.novel(url)
     except (FetchError, SourceError) as error:
         _say(err, _explain(error), style="red")
         if isinstance(error, NotFoundError):
@@ -123,18 +128,19 @@ def _run(
                 "Make sure that the novel name is correct, or give the novel address.",
             )
         return 1
-    out.print(_novel_panel(novel))
+    total = toc_total(toc)
+    out.print(_novel_panel(novel, total))
 
     if selection is None:
-        numbers = _ask_for_chapters(novel, out, err)
+        numbers = _ask_for_chapters(total, out, err)
     else:
         try:
-            numbers = selection.resolve(novel.chapter_count)
+            numbers = selection.resolve(total)
         except SelectionError as error:
             return _usage_error(parser, err, f"--chapters: {error}")
 
     output = Path(args.output) if args.output is not None else Path()
-    target = _target(output, novel, numbers, numbers)
+    target = _target(output, novel, numbers, numbers, total)
     if interactive and target.exists():
         question = Text(_printable(f"{target} exists. Overwrite it?"))
         if not Confirm.ask(question, default=False, console=out):
@@ -147,16 +153,16 @@ def _run(
     except (BotCheckError, LoginWallError) as error:
         cover, blocked = None, error
     if blocked is None:
-        done, stop = _download(source, novel, numbers, out)
+        done, stop = _download(source, novel, toc, numbers, out)
     else:
         done, stop = [], blocked
 
-    saved = [chapter.ref.number for chapter in done]
+    saved = numbers[: len(done)]
     remaining = numbers[len(saved) :]
     if done:
-        target = _target(output, novel, saved, numbers)
+        target = _target(output, novel, saved, numbers, total)
         try:
-            write_epub(_book(novel, done, cover), target)
+            write_epub(_book(novel, done, cover, total), target)
         except OSError as error:
             _say(err, f"The file {target} was not written: {error}", style="red")
             return 1
@@ -253,7 +259,7 @@ def _locate(
     return source, source.url_for(name)
 
 
-def _novel_panel(novel: Novel) -> Panel:
+def _novel_panel(novel: Novel, total: int) -> Panel:
     facts = Table.grid(padding=(0, 2))
     facts.add_column(style="bold")
     facts.add_column()
@@ -261,7 +267,7 @@ def _novel_panel(novel: Novel) -> Panel:
         ("Author", ", ".join(novel.authors)),
         ("Status", novel.status or ""),
         ("Genres", ", ".join(novel.genres)),
-        ("Chapters", str(novel.chapter_count)),
+        ("Chapters", str(total)),
         ("Source", f"{novel.source} ({novel.url})"),
     ):
         facts.add_row(label, Text(_printable(value or "not given")))
@@ -273,18 +279,22 @@ def _novel_panel(novel: Novel) -> Panel:
     )
 
 
-def _ask_for_chapters(novel: Novel, out: Console, err: Console) -> list[int]:
+def _ask_for_chapters(total: int, out: Console, err: Console) -> list[int]:
     _say(out, f"Chapters to download: {SELECTION_FORMS}.")
     while True:
         answer = Prompt.ask("Chapters", default="all", console=out)
         try:
-            return ChapterSelection.parse(answer).resolve(novel.chapter_count)
+            return ChapterSelection.parse(answer).resolve(total)
         except SelectionError as error:
             _say(err, str(error), style="red")
 
 
 def _target(
-    output: Path, novel: Novel, saved: Sequence[int], selected: Sequence[int]
+    output: Path,
+    novel: Novel,
+    saved: Sequence[int],
+    selected: Sequence[int],
+    total: int,
 ) -> Path:
     """The file for the saved chapters. A file name the user gave is kept for a full download."""
     named = _names_a_file(output)
@@ -292,7 +302,7 @@ def _target(
         return output
     directory = output.parent if named else output
     stem = output.stem if named else _file_stem(novel.title)
-    if not named and len(saved) == novel.chapter_count:
+    if not named and len(saved) == total:
         return directory / f"{stem}.epub"
     return directory / f"{stem} ({format_ranges(saved)}).epub"
 
@@ -334,7 +344,9 @@ def _download_cover(fetcher: Fetcher, novel: Novel, err: Console) -> Cover | Non
     return None
 
 
-def _book(novel: Novel, chapters: Sequence[Chapter], cover: Cover | None) -> Book:
+def _book(
+    novel: Novel, chapters: Sequence[BookChapter], cover: Cover | None, total: int
+) -> Book:
     return Book(
         identifier=novel.url,
         title=novel.title,
@@ -345,22 +357,15 @@ def _book(novel: Novel, chapters: Sequence[Chapter], cover: Cover | None) -> Boo
         description=novel.description,
         source_url=novel.url,
         cover=cover,
-        chapters=tuple(
-            BookChapter(
-                f"chapter-{chapter.ref.number:05d}.xhtml",
-                chapter.ref.title,
-                chapter.html,
-            )
-            for chapter in chapters
-        ),
-        total=novel.chapter_count,
+        chapters=tuple(chapters),
+        total=total,
     )
 
 
 def _download(
-    source: Source, novel: Novel, numbers: Sequence[int], out: Console
-) -> tuple[list[Chapter], Stop | None]:
-    done: list[Chapter] = []
+    source: Source, novel: Novel, toc: Toc, numbers: Sequence[int], out: Console
+) -> tuple[list[BookChapter], Stop | None]:
+    done: list[BookChapter] = []
     progress = Progress(
         TextColumn("Chapters"),
         BarColumn(),
@@ -373,14 +378,30 @@ def _download(
     with progress:
         task = progress.add_task("", total=len(numbers))
         try:
-            for chapter in source.chapters(novel, numbers):
-                done.append(chapter)
-                progress.update(
-                    task, advance=1, description=_printable(chapter.ref.title)
-                )
+            for number, ref in _refs(novel, toc, numbers):
+                body = source.clean(source.chapter(ref), ref.url)
+                done.append(BookChapter(f"chapter-{number:05d}.xhtml", ref.title, body))
+                progress.update(task, advance=1, description=_printable(ref.title))
         except (FetchError, SourceError, KeyboardInterrupt) as stop:
             return done, stop
     return done, None
+
+
+def _refs(
+    novel: Novel, toc: Toc, numbers: Sequence[int]
+) -> Iterator[tuple[int, ChapterRef]]:
+    """Give the reference of each number in order. A list page is read just before its first chapter."""
+    if isinstance(toc, Listed):
+        toc = Paged(len(toc.refs), 1, toc.refs, toc.refs, lambda page: ())
+    pages = {1: toc.first_page, toc.page_count: toc.last_page}
+    for number in numbers:
+        page = page_of(number, toc.page_size)
+        if page not in pages:
+            pages[page] = toc.read_page(page)
+        ref = place(pages, toc.page_size).get(number)
+        if ref is None:
+            raise ParseError(novel.url, f"chapter {number} is not in the chapter list")
+        yield number, ref
 
 
 def _summary(path: Path, count: int) -> str:

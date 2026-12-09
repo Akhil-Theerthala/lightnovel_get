@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from typing import Protocol
 
 from lightnovel_get.fetch import Fetcher
-from lightnovel_get.model import Chapter, Novel
+from lightnovel_get.model import ChapterRef, Novel, Toc
 
 
 class SourceError(Exception):
@@ -31,15 +31,16 @@ class Source(Protocol):
         """Give the novel address for a novel name that the user typed."""
         ...
 
-    def novel(self, url: str) -> Novel:
-        """Read the novel page. Raises FetchError or ParseError."""
+    def novel(self, url: str) -> tuple[Novel, Toc]:
+        """Read the novel and its chapter list. Raises FetchError or ParseError."""
         ...
 
-    def chapters(self, novel: Novel, numbers: Sequence[int]) -> Iterator[Chapter]:
-        """Yield the chapters in ascending number order, one fetch at a time.
+    def chapter(self, ref: ChapterRef) -> str:
+        """Give the content element of the chapter as the site sent it. Raises FetchError or ParseError."""
+        ...
 
-        The caller saves the chapters that came before a FetchError or a ParseError.
-        """
+    def clean(self, raw: str, url: str) -> str:
+        """Make the book text from a content element. Reads no state. Raises ParseError when no text stays."""
         ...
 
 

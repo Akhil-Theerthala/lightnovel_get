@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from enum import StrEnum
 
 SELECTION_FORMS = "all, or a list such as 1-50, 60, 100-, -20"
 
@@ -16,6 +17,11 @@ _COVER_EXTENSIONS = {
 }
 
 
+class Access(StrEnum):
+    FREE = "free"
+    LOCKED = "locked"
+
+
 @dataclass(frozen=True)
 class Novel:
     title: str
@@ -25,21 +31,43 @@ class Novel:
     status: str | None
     description: str
     cover_url: str | None
-    chapter_count: int
     source: str
 
 
 @dataclass(frozen=True)
 class ChapterRef:
-    number: int
-    title: str
+    # The path of the chapter address, or the chapter id of the site. Never a position.
+    key: str
     url: str
+    title: str
+    access: Access = Access.FREE
 
 
 @dataclass(frozen=True)
-class Chapter:
-    ref: ChapterRef
-    html: str
+class Listed:
+    refs: tuple[ChapterRef, ...]
+
+
+@dataclass(frozen=True)
+class Paged:
+    page_size: int
+    page_count: int
+    first_page: tuple[ChapterRef, ...]
+    last_page: tuple[ChapterRef, ...]
+    read_page: Callable[[int], tuple[ChapterRef, ...]] = field(
+        compare=False, repr=False
+    )
+
+
+Toc = Listed | Paged
+
+
+def toc_total(toc: Toc) -> int:
+    match toc:
+        case Listed(refs=refs):
+            return len(refs)
+        case Paged(page_size=size, page_count=count, last_page=last):
+            return (count - 1) * size + len(last)
 
 
 @dataclass(frozen=True)

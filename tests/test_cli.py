@@ -3,7 +3,6 @@ from __future__ import annotations
 import functools
 import io
 import re
-from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import ebooklib
@@ -21,7 +20,7 @@ from lightnovel_get.fetch import (
     NotFoundError,
     RobotsError,
 )
-from lightnovel_get.model import Chapter, ChapterRef, Novel
+from lightnovel_get.model import ChapterRef, Listed, Novel, Paged
 from lightnovel_get.sources import ParseError
 
 NOVEL_URL = "https://fake.test/dust-and-brass"
@@ -36,7 +35,6 @@ def a_novel(**changes) -> Novel:
         "status": "Ongoing",
         "description": "A clockmaker repairs a town that forgot the hour.",
         "cover_url": None,
-        "chapter_count": 12,
         "source": "fake",
     }
     return Novel(**{**fields, **changes})
@@ -52,13 +50,16 @@ class FakeSource:
         novel_error: Exception | None = None,
         failures: dict[int, BaseException] | None = None,
         titles: dict[int, str] | None = None,
+        count: int = 12,
     ) -> None:
         self._novel = novel or a_novel()
         self._titles = titles or {}
+        self._count = count
         self._novel_error = novel_error
         self._failures = failures or {}
         self.novel_requests: list[str] = []
         self.chapter_requests: list[int] = []
+        self.cleaned: list[str] = []
 
     def matches(self, url: str) -> bool:
         return url.startswith("https://fake.test/")
@@ -66,20 +67,28 @@ class FakeSource:
     def url_for(self, name: str) -> str:
         return "https://fake.test/" + name.lower().replace(" ", "-")
 
-    def novel(self, url: str) -> Novel:
+    def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
         self.novel_requests.append(url)
         if self._novel_error is not None:
             raise self._novel_error
-        return self._novel
+        refs = tuple(self.ref(number) for number in range(1, self._count + 1))
+        return self._novel, Listed(refs)
 
-    def chapters(self, novel: Novel, numbers: Sequence[int]) -> Iterator[Chapter]:
-        for number in numbers:
-            self.chapter_requests.append(number)
-            if number in self._failures:
-                raise self._failures[number]
-            title = self._titles.get(number, f"Chapter {number}: Gear {number}")
-            ref = ChapterRef(number, title, f"{novel.url}/{number}")
-            yield Chapter(ref, f"<p>The clock struck {number}.</p>")
+    def ref(self, number: int) -> ChapterRef:
+        title = self._titles.get(number, f"Chapter {number}: Gear {number}")
+        url = f"{self._novel.url}/{number}"
+        return ChapterRef(f"/dust-and-brass/{number}", url, title)
+
+    def chapter(self, ref: ChapterRef) -> str:
+        number = int(ref.key.rsplit("/", 1)[1])
+        self.chapter_requests.append(number)
+        if number in self._failures:
+            raise self._failures[number]
+        return f"<p>The clock struck {number}.</p><p>raw</p>"
+
+    def clean(self, raw: str, url: str) -> str:
+        self.cleaned.append(url)
+        return raw.removesuffix("<p>raw</p>")
 
 
 class OtherSource(FakeSource):
@@ -145,7 +154,7 @@ def test_whole_novel_is_the_default_and_gets_the_plain_title_as_file_name(
     tmp_path, capsys, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
-    source = FakeSource(a_novel(title='Dust: "Brass" / Hours?', chapter_count=3))
+    source = FakeSource(a_novel(title='Dust: "Brass" / Hours?'), count=3)
 
     code = run(source, NOVEL_URL)
 
@@ -761,11 +770,9 @@ class FetchingSource(FakeSource):
         super().__init__(novel)
         self._fetcher = fetcher
 
-    def chapters(self, novel: Novel, numbers: Sequence[int]) -> Iterator[Chapter]:
-        for number in numbers:
-            self.chapter_requests.append(number)
-            ref = ChapterRef(number, f"Chapter {number}", f"{novel.url}/{number}")
-            yield Chapter(ref, self._fetcher.text(ref.url))
+    def chapter(self, ref: ChapterRef) -> str:
+        super().chapter(ref)
+        return self._fetcher.text(ref.url)
 
 
 def test_a_redirect_to_a_file_address_stops_with_a_text_that_names_the_redirect(
@@ -822,7 +829,9 @@ def test_a_redirect_target_with_a_control_character_does_not_reach_the_screen(
 def test_the_book_holds_the_novel_facts_and_the_chapter_text(tmp_path):
     target = tmp_path / "brass.epub"
 
-    code = run(FakeSource(), NOVEL_URL, "-c", "2-3", "-o", str(target))
+    source = FakeSource()
+
+    code = run(source, NOVEL_URL, "-c", "2-3", "-o", str(target))
 
     assert code == 0
     book = epub.read_epub(str(target))
@@ -842,6 +851,8 @@ def test_the_book_holds_the_novel_facts_and_the_chapter_text(tmp_path):
     third = book.get_item_with_href("chapter-00003.xhtml").get_body_content().decode()
     assert "<h1>Chapter 3: Gear 3</h1>" in third
     assert "<p>The clock struck 3.</p>" in third
+    assert "raw" not in third
+    assert source.cleaned == [f"{NOVEL_URL}/2", f"{NOVEL_URL}/3"]
 
 
 def test_terminal_prompts_for_the_novel_and_the_chapters(
@@ -863,7 +874,7 @@ def test_terminal_prompts_for_the_novel_and_the_chapters(
 
 def test_terminal_chapter_prompt_defaults_to_all(tmp_path, monkeypatch, type_answers):
     monkeypatch.chdir(tmp_path)
-    source = FakeSource(a_novel(chapter_count=2))
+    source = FakeSource(count=2)
     type_answers("")
 
     code = run(source, NOVEL_URL)
@@ -894,6 +905,106 @@ def test_terminal_overwrites_after_a_yes(tmp_path, type_answers):
 
     assert code == 0
     assert chapter_documents(target) == ["chapter-00001.xhtml"]
+
+
+class PagedSource(FakeSource):
+    """Twelve chapters on list pages of five: pages 1, 2 and 3."""
+
+    def __init__(self, *, page_failure: BaseException | None = None) -> None:
+        super().__init__()
+        self._page_failure = page_failure
+        self.events: list[str] = []
+
+    def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
+        novel, listed = super().novel(url)
+        assert isinstance(listed, Listed)
+        refs = listed.refs
+        return novel, Paged(5, 3, refs[:5], refs[10:], self.read_page)
+
+    def read_page(self, page: int) -> tuple[ChapterRef, ...]:
+        self.events.append(f"page {page}")
+        if self._page_failure is not None:
+            raise self._page_failure
+        return tuple(self.ref(number) for number in range(page * 5 - 4, page * 5 + 1))
+
+    def chapter(self, ref: ChapterRef) -> str:
+        raw = super().chapter(ref)
+        self.events.append(f"chapter {self.chapter_requests[-1]}")
+        return raw
+
+
+@pytest.mark.parametrize(
+    ("chapters", "pages"),
+    [("all", ["page 2"]), ("1-5", []), ("11-12", []), ("5, 11", []), ("6", ["page 2"])],
+)
+def test_a_paged_list_reads_only_the_middle_pages_that_hold_a_selected_chapter(
+    tmp_path, chapters, pages
+):
+    source = PagedSource()
+
+    code = run(source, NOVEL_URL, "-c", chapters, "-o", str(tmp_path))
+
+    assert code == 0
+    assert [event for event in source.events if event.startswith("page")] == pages
+
+
+def test_a_paged_list_gives_each_chapter_its_position(tmp_path):
+    source = PagedSource()
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    book = epub.read_epub(str(tmp_path / "Dust and Brass.epub"))
+    assert [item.title for item in book.toc][1:] == [
+        f"Chapter {n}: Gear {n}" for n in range(1, 13)
+    ]
+    assert chapter_documents(tmp_path / "Dust and Brass.epub") == [
+        f"chapter-{n:05d}.xhtml" for n in range(1, 13)
+    ]
+    assert source.events == [
+        *(f"chapter {n}" for n in range(1, 6)),
+        "page 2",
+        *(f"chapter {n}" for n in range(6, 13)),
+    ]
+
+
+def test_a_failed_middle_list_page_saves_the_chapters_before_it(tmp_path, capsys):
+    error = FetchError(f"{NOVEL_URL}?page=2", "HTTP 503 (after 4 attempts)")
+    source = PagedSource(page_failure=error)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert epub_files(tmp_path) == ["Dust and Brass (1-5).epub"]
+    assert source.events == [*(f"chapter {n}" for n in range(1, 6)), "page 2"]
+    assert (
+        f"Chapter 6 stopped the run. The request for {NOVEL_URL}?page=2 failed: "
+        "HTTP 503 (after 4 attempts)." in capsys.readouterr().err
+    )
+
+
+def test_a_repeated_chapter_key_is_downloaded_one_time(tmp_path, capsys):
+    source = FakeSource(count=3)
+    novel, listed = source.novel(NOVEL_URL)
+    assert isinstance(listed, Listed)
+    repeated = Listed((*listed.refs, listed.refs[1]))
+
+    class RepeatedSource(FakeSource):
+        def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
+            return novel, repeated
+
+    other = RepeatedSource()
+
+    code = run(other, NOVEL_URL, "-c", "all", "-o", str(tmp_path))
+
+    assert code == 1
+    assert other.chapter_requests == [1, 2, 3]
+    assert epub_files(tmp_path) == ["Dust and Brass (1-3).epub"]
+    assert (
+        f"Chapter 4 stopped the run. The page {NOVEL_URL} does not have the "
+        "expected layout: chapter 4 is not in the chapter list."
+        in capsys.readouterr().err
+    )
 
 
 ESC, BEL = chr(27), chr(7)

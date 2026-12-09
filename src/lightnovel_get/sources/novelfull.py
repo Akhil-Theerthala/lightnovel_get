@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from functools import partial
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Comment, Tag
 
 from lightnovel_get.fetch import Fetcher
-from lightnovel_get.model import Chapter, ChapterRef, Novel
+from lightnovel_get.model import ChapterRef, Novel, Paged
 from lightnovel_get.sources import ParseError
 
 PAGE_SIZE = 50
@@ -20,12 +20,6 @@ _NOT_SLUG = re.compile(r"[^a-z0-9]+")
 
 
 @dataclass(frozen=True)
-class ChapterLink:
-    title: str
-    url: str
-
-
-@dataclass(frozen=True)
 class NovelPage:
     title: str
     authors: tuple[str, ...]
@@ -34,7 +28,7 @@ class NovelPage:
     description: str
     cover_url: str | None
     page_count: int
-    links: tuple[ChapterLink, ...]
+    links: tuple[ChapterRef, ...]
 
 
 class NovelfullSource:
@@ -53,19 +47,18 @@ class NovelfullSource:
         slug = _NOT_SLUG.sub("-", _APOSTROPHES.sub("", name.casefold())).strip("-")
         return f"{self._base_url}/{slug}.html"
 
-    def novel(self, url: str) -> Novel:
-        url = urlsplit(url)._replace(query="", fragment="").geturl()
+    def novel(self, url: str) -> tuple[Novel, Paged]:
+        url = self._canonical(url)
         page = parse_novel_page(self._fetcher.text(url), url)
-        last_links = page.links
+        last_page = page.links
         if page.page_count > 1:
             if len(page.links) != PAGE_SIZE:
                 raise ParseError(
                     url,
                     f"the first list page has {len(page.links)} chapters, not {PAGE_SIZE}",
                 )
-            last_url = _list_url(url, page.page_count)
-            last_links = parse_chapter_links(self._fetcher.text(last_url), last_url)
-        return Novel(
+            last_page = self._read_page(url, page.page_count)
+        novel = Novel(
             title=page.title,
             url=url,
             authors=page.authors,
@@ -73,27 +66,19 @@ class NovelfullSource:
             status=page.status,
             description=page.description,
             cover_url=page.cover_url,
-            chapter_count=(page.page_count - 1) * PAGE_SIZE + len(last_links),
             source=self.name,
         )
+        toc = Paged(
+            page_size=PAGE_SIZE,
+            page_count=page.page_count,
+            first_page=page.links,
+            last_page=last_page,
+            read_page=partial(self._read_page, url),
+        )
+        return novel, toc
 
-    def chapters(self, novel: Novel, numbers: Sequence[int]) -> Iterator[Chapter]:
-        list_number = 0
-        list_url = novel.url
-        links: tuple[ChapterLink, ...] = ()
-        for number in sorted(numbers):
-            wanted, index = divmod(number - 1, PAGE_SIZE)
-            if wanted + 1 != list_number:
-                list_number = wanted + 1
-                list_url = _list_url(novel.url, list_number)
-                links = parse_chapter_links(self._fetcher.text(list_url), list_url)
-            if index >= len(links):
-                raise ParseError(
-                    list_url, f"chapter {number} is not in the chapter list"
-                )
-            link = links[index]
-            html = parse_chapter_content(self._fetcher.text(link.url), link.url)
-            yield Chapter(ChapterRef(number, link.title, link.url), html)
+    def chapter(self, ref: ChapterRef) -> str:
+        return extract_chapter(self._fetcher.text(ref.url), ref.url)
 
     def clean(self, raw: str, url: str) -> str:
         content = BeautifulSoup(raw, "lxml").select_one("div#chapter-content")
@@ -118,6 +103,17 @@ class NovelfullSource:
             raise ParseError(url, "the chapter has no text")
         return fragment
 
+    def _canonical(self, url: str) -> str:
+        base = urlsplit(self._base_url)
+        parts = urlsplit(url)._replace(
+            scheme=base.scheme, netloc=base.netloc, query="", fragment=""
+        )
+        return parts.geturl()
+
+    def _read_page(self, novel_url: str, number: int) -> tuple[ChapterRef, ...]:
+        url = _list_url(novel_url, number)
+        return parse_chapter_links(self._fetcher.text(url), url)
+
 
 def parse_novel_page(html: str, url: str) -> NovelPage:
     soup = BeautifulSoup(html, "lxml")
@@ -138,7 +134,7 @@ def parse_novel_page(html: str, url: str) -> NovelPage:
     )
 
 
-def parse_chapter_links(html: str, url: str) -> tuple[ChapterLink, ...]:
+def parse_chapter_links(html: str, url: str) -> tuple[ChapterRef, ...]:
     return _chapter_links(BeautifulSoup(html, "lxml"), url)
 
 
@@ -147,30 +143,6 @@ def extract_chapter(html: str, url: str) -> str:
     if content is None:
         raise ParseError(url, "the chapter content was not found")
     return str(content)
-
-
-def parse_chapter_content(html: str, url: str) -> str:
-    content = BeautifulSoup(html, "lxml").select_one("div#chapter-content")
-    if content is None:
-        raise ParseError(url, "the chapter content was not found")
-    for comment in content.find_all(string=lambda text: isinstance(text, Comment)):
-        comment.extract()
-    for tag in content.find_all(_REMOVED_TAGS):
-        if not tag.decomposed:
-            tag.decompose()
-    for div in content.find_all("div"):
-        if not div.decomposed and (_is_ad(div) or _is_site_notice(div)):
-            div.decompose()
-    # Reversed, so that a block is examined after the blocks inside it are gone.
-    for block in reversed(content.find_all(["p", "div"])):
-        if not block.get_text(strip=True):
-            block.decompose()
-    for tag in content.find_all(True):
-        tag.attrs = {}
-    fragment = content.decode_contents().strip()
-    if not fragment:
-        raise ParseError(url, "the chapter has no text")
-    return fragment
 
 
 def _is_ad(div: Tag) -> bool:
@@ -190,13 +162,10 @@ def _cover_url(src: str, url: str) -> str:
         return src
 
 
-def _chapter_links(soup: BeautifulSoup, url: str) -> tuple[ChapterLink, ...]:
+def _chapter_links(soup: BeautifulSoup, url: str) -> tuple[ChapterRef, ...]:
     try:
         links = tuple(
-            ChapterLink(
-                title=str(anchor.get("title") or "").strip() or _text(anchor),
-                url=urljoin(url, str(anchor["href"])),
-            )
+            _chapter_ref(urljoin(url, str(anchor["href"])), anchor)
             for anchor in soup.select("ul.list-chapter li a[href]")
         )
     except ValueError:
@@ -204,6 +173,14 @@ def _chapter_links(soup: BeautifulSoup, url: str) -> tuple[ChapterLink, ...]:
     if not links:
         raise ParseError(url, "no chapter links were found")
     return links
+
+
+def _chapter_ref(url: str, anchor: Tag) -> ChapterRef:
+    return ChapterRef(
+        key=urlsplit(url).path,
+        url=url,
+        title=str(anchor.get("title") or "").strip() or _text(anchor),
+    )
 
 
 def _page_count(soup: BeautifulSoup, url: str) -> int:

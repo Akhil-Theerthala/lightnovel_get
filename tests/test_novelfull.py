@@ -7,6 +7,7 @@ from ebooklib import epub
 
 from lightnovel_get.cli import main
 from lightnovel_get.fetch import NotFoundError
+from lightnovel_get.model import Access, ChapterRef, Paged, toc_total
 from lightnovel_get.sources import (
     ParseError,
     SourceError,
@@ -14,11 +15,7 @@ from lightnovel_get.sources import (
     source_for,
     source_named,
 )
-from lightnovel_get.sources.novelfull import (
-    NovelfullSource,
-    extract_chapter,
-    parse_chapter_content,
-)
+from lightnovel_get.sources.novelfull import NovelfullSource, extract_chapter
 
 
 class FakeFetcher:
@@ -41,7 +38,7 @@ def source_with(site: dict[str, str]) -> tuple[NovelfullSource, FakeFetcher]:
 def test_metadata_is_read_by_label():
     source, _ = source_with(pages.site(12))
 
-    novel = source.novel(pages.NOVEL_URL)
+    novel, _ = source.novel(pages.NOVEL_URL)
 
     assert novel.title == "The Lantern Archivist"
     assert novel.url == pages.NOVEL_URL
@@ -68,44 +65,127 @@ def test_missing_optional_metadata_gives_empty_values():
     }
     source, _ = source_with(site)
 
-    novel = source.novel(pages.NOVEL_URL)
+    novel, _ = source.novel(pages.NOVEL_URL)
 
     assert (novel.authors, novel.genres, novel.status) == ((), (), None)
     assert novel.cover_url is None
     assert novel.description == ""
 
 
-def test_chapter_count_of_a_multi_page_novel_uses_the_first_and_last_list_pages():
+def chapter_ref(number: int) -> ChapterRef:
+    return ChapterRef(
+        key=pages.chapter_path(number),
+        url=pages.chapter_url(number),
+        title=pages.chapter_title(number),
+    )
+
+
+def chapter_refs(first: int, last: int) -> tuple[ChapterRef, ...]:
+    return tuple(chapter_ref(number) for number in range(first, last + 1))
+
+
+def test_toc_total_of_a_multi_page_novel_uses_the_first_and_last_list_pages():
     source, fetcher = source_with(pages.site(107))
 
-    novel = source.novel(pages.NOVEL_URL)
+    _, toc = source.novel(pages.NOVEL_URL)
 
-    assert novel.chapter_count == 107
+    assert toc_total(toc) == 107
     assert fetcher.requests == [pages.list_url(1), pages.list_url(3)]
 
 
-def test_chapter_count_of_a_one_page_novel_needs_one_request():
+def test_toc_total_of_a_one_page_novel_needs_one_request():
     source, fetcher = source_with(pages.site(12))
 
-    novel = source.novel(pages.NOVEL_URL)
+    _, toc = source.novel(pages.NOVEL_URL)
 
-    assert novel.chapter_count == 12
+    assert toc_total(toc) == 12
     assert fetcher.requests == [pages.NOVEL_URL]
 
 
-def test_chapter_count_when_the_last_page_is_full():
+def test_toc_total_when_the_last_page_is_full():
     source, _ = source_with(pages.site(100))
 
-    assert source.novel(pages.NOVEL_URL).chapter_count == 100
+    _, toc = source.novel(pages.NOVEL_URL)
+
+    assert toc_total(toc) == 100
 
 
-def test_novel_address_with_a_query_is_normalized():
+def test_toc_has_the_first_and_the_last_list_page():
+    source, _ = source_with(pages.site(107))
+
+    _, toc = source.novel(pages.NOVEL_URL)
+
+    assert toc == Paged(
+        page_size=50,
+        page_count=3,
+        first_page=chapter_refs(1, 50),
+        last_page=chapter_refs(101, 107),
+        read_page=lambda number: (),
+    )
+
+
+def test_toc_of_a_one_page_novel_has_the_one_page_as_first_and_last_page():
+    source, _ = source_with(pages.site(12))
+
+    _, toc = source.novel(pages.NOVEL_URL)
+
+    assert toc == Paged(50, 1, chapter_refs(1, 12), chapter_refs(1, 12), print)
+
+
+def test_chapter_key_is_the_address_path():
+    site = pages.site(3)
+    site[pages.NOVEL_URL] = site[pages.NOVEL_URL].replace(
+        f'href="{pages.chapter_path(2)}"',
+        'href="https://novels.test/the-lantern-archivist/chapter-2.html?x=1#top"',
+    )
+    source, _ = source_with(site)
+
+    _, toc = source.novel(pages.NOVEL_URL)
+
+    assert isinstance(toc, Paged)
+    assert [ref.key for ref in toc.first_page] == [
+        "/the-lantern-archivist/chapter-1.html",
+        "/the-lantern-archivist/chapter-2.html",
+        "/the-lantern-archivist/chapter-3.html",
+    ]
+    assert toc.first_page[1].url == (
+        "https://novels.test/the-lantern-archivist/chapter-2.html?x=1#top"
+    )
+    assert {ref.access for ref in toc.first_page} == {Access.FREE}
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        pages.NOVEL_URL,
+        pages.NOVEL_URL + "?page=2#list-chapter",
+        "http://novels.test/the-lantern-archivist.html",
+        "https://www.novels.test/the-lantern-archivist.html",
+        "http://WWW.Novels.Test/the-lantern-archivist.html#top",
+    ],
+)
+def test_novel_url_is_canonical(typed):
     source, fetcher = source_with(pages.site(60))
 
-    novel = source.novel(pages.NOVEL_URL + "?page=2#list-chapter")
+    novel, _ = source.novel(typed)
 
-    assert novel.url == pages.NOVEL_URL
-    assert fetcher.requests[0] == pages.NOVEL_URL
+    assert novel.url == "https://novels.test/the-lantern-archivist.html"
+    assert fetcher.requests == [
+        "https://novels.test/the-lantern-archivist.html",
+        "https://novels.test/the-lantern-archivist.html?page=2",
+    ]
+
+
+def test_novel_url_takes_the_scheme_and_host_of_the_source_address():
+    fetcher = FakeFetcher(
+        {"http://127.0.0.1:8123/x.html": pages.novel_page(first=1, last=2)}
+    )
+    source = NovelfullSource(fetcher, base_url="http://127.0.0.1:8123/")
+
+    novel, _ = source.novel("http://127.0.0.1:8123/x.html?page=1")
+
+    assert novel.url == "http://127.0.0.1:8123/x.html"
+    assert fetcher.requests == ["http://127.0.0.1:8123/x.html"]
 
 
 def test_short_first_page_of_a_multi_page_novel_is_a_parse_error():
@@ -142,7 +222,7 @@ def test_a_cover_address_that_cannot_be_read_is_kept_as_the_page_gives_it():
     }
     source, _ = source_with(site)
 
-    novel = source.novel(pages.NOVEL_URL)
+    novel, _ = source.novel(pages.NOVEL_URL)
 
     assert novel.cover_url == "http://[x/c.jpg"
 
@@ -168,13 +248,15 @@ def test_a_chapter_address_that_cannot_be_read_on_a_middle_list_page_is_a_parse_
     site[pages.list_url(2)] = with_unreadable_chapter_address(
         site[pages.list_url(2)], 70
     )
-    source, _ = source_with(site)
-    novel = source.novel(pages.NOVEL_URL)
+    source, fetcher = source_with(site)
+    _, toc = source.novel(pages.NOVEL_URL)
+    assert isinstance(toc, Paged)
 
     with pytest.raises(ParseError) as raised:
-        list(source.chapters(novel, [51]))
+        toc.read_page(2)
 
     assert raised.value.url == pages.list_url(2)
+    assert fetcher.requests[-1] == pages.list_url(2)
 
 
 @pytest.mark.parametrize(
@@ -199,39 +281,52 @@ def test_a_last_page_link_that_cannot_be_read_is_a_parse_error(href):
     assert fetcher.requests == [pages.NOVEL_URL]
 
 
-def test_chapters_requests_only_the_needed_list_pages_and_yields_in_order():
+def test_read_page_requests_one_list_page():
     source, fetcher = source_with(pages.site(107))
-    novel = source.novel(pages.NOVEL_URL)
+    _, toc = source.novel(pages.NOVEL_URL)
+    assert isinstance(toc, Paged)
     fetcher.requests.clear()
 
-    chapters = list(source.chapters(novel, [52, 1, 51]))
+    refs = toc.read_page(2)
 
-    assert [chapter.ref.number for chapter in chapters] == [1, 51, 52]
-    assert [chapter.ref.title for chapter in chapters] == [
-        pages.chapter_title(n) for n in (1, 51, 52)
-    ]
-    assert [chapter.ref.url for chapter in chapters] == [
-        pages.chapter_url(n) for n in (1, 51, 52)
-    ]
-    assert fetcher.requests == [
-        pages.list_url(1),
-        pages.chapter_url(1),
-        pages.list_url(2),
-        pages.chapter_url(51),
-        pages.chapter_url(52),
-    ]
+    assert refs == chapter_refs(51, 100)
+    assert fetcher.requests == [pages.list_url(2)]
 
 
-def test_chapters_are_fetched_lazily():
+def test_novel_requests_no_middle_list_page_and_no_chapter():
+    source, fetcher = source_with(pages.site(170))
+
+    source.novel(pages.NOVEL_URL)
+
+    assert fetcher.requests == [pages.list_url(1), pages.list_url(4)]
+
+
+def test_chapter_requests_only_the_chapter_page():
     source, fetcher = source_with(pages.site(107))
-    novel = source.novel(pages.NOVEL_URL)
-    fetcher.requests.clear()
 
-    stream = source.chapters(novel, [1, 51])
-    assert fetcher.requests == []
-    next(stream)
+    raw = source.chapter(chapter_ref(52))
 
-    assert fetcher.requests == [pages.list_url(1), pages.chapter_url(1)]
+    assert fetcher.requests == [pages.chapter_url(52)]
+    assert source.clean(raw, pages.chapter_url(52)) == (
+        "<p>The lamp on shelf 52 burned low.</p>\n\n\n<p>Odalys counted 52 moths.</p>"
+    )
+
+
+def test_chapter_gives_the_content_element_as_the_site_sent_it():
+    site = pages.site(3)
+    site[pages.chapter_url(2)] = pages.chapter_page(["Ink &amp; ash."])
+    source, _ = source_with(site)
+
+    raw = source.chapter(chapter_ref(2))
+
+    assert raw.startswith(
+        '<div class="chapter-c" id="chapter-content" style="font-size: 18px; line-height: 160%;">'
+    )
+    assert '<p class="line" data-n="0" style="margin: 0">Ink &amp; ash.</p>' in raw
+    assert '<script async="" src="https://ads.example/loader.js"></script>' not in raw
+    assert "<!-- ad slot middle -->" not in raw
+    assert '<noscript><img src="https://ads.example/pixel.gif"/></noscript>' in raw
+    assert raw.endswith("</div>")
 
 
 def test_chapter_content_has_no_ads_scripts_or_attributes():
@@ -244,11 +339,10 @@ def test_chapter_content_has_no_ads_scripts_or_attributes():
         ]
     )
     source, _ = source_with(site)
-    novel = source.novel(pages.NOVEL_URL)
 
-    (chapter,) = source.chapters(novel, [2])
+    html = source.clean(source.chapter(chapter_ref(2)), pages.chapter_url(2))
 
-    assert " ".join(chapter.html.split()) == (
+    assert " ".join(html.split()) == (
         "<p>Rain fell on the <em>glass roof</em>.</p> "
         "<p>Ink &amp; ash.</p> "
         "<p>She closed the ledger.</p>"
@@ -261,35 +355,87 @@ def test_missing_chapter_content_is_a_parse_error():
         ["Lost text."], content_id="something-else"
     )
     source, _ = source_with(site)
-    novel = source.novel(pages.NOVEL_URL)
 
-    stream = source.chapters(novel, [1, 2, 3])
-
-    assert next(stream).ref.number == 1
     with pytest.raises(ParseError) as raised:
-        next(stream)
+        source.chapter(chapter_ref(2))
+
     assert raised.value.url == pages.chapter_url(2)
+    assert raised.value.reason == "the chapter content was not found"
 
 
 def test_chapter_with_only_ads_is_a_parse_error():
     site = pages.site(1)
     site[pages.chapter_url(1)] = pages.chapter_page([])
     source, _ = source_with(site)
-    novel = source.novel(pages.NOVEL_URL)
+    raw = source.chapter(chapter_ref(1))
 
-    with pytest.raises(ParseError):
-        list(source.chapters(novel, [1]))
+    with pytest.raises(ParseError) as raised:
+        source.clean(raw, pages.chapter_url(1))
+
+    assert raised.value.url == pages.chapter_url(1)
+    assert raised.value.reason == "the chapter has no text"
 
 
-def test_chapter_number_past_the_list_page_is_a_parse_error():
-    source, fetcher = source_with(pages.site(107))
-    novel = source.novel(pages.NOVEL_URL)
-    fetcher.site[pages.list_url(3)] = pages.novel_page(
-        first=101, last=103, page=3, last_page=3
+def test_clean_of_text_with_no_content_element_is_a_parse_error():
+    source, _ = source_with({})
+
+    with pytest.raises(ParseError) as raised:
+        source.clean("<p>Text with no content element.</p>", pages.chapter_url(4))
+
+    assert raised.value.url == pages.chapter_url(4)
+    assert raised.value.reason == "the chapter content was not found"
+
+
+def test_clean_gives_the_same_text_two_times():
+    site = pages.site(2)
+    source, _ = source_with(site)
+    first = source.chapter(chapter_ref(1))
+    second = source.chapter(chapter_ref(2))
+
+    cleaned = [
+        source.clean(raw, url)
+        for raw, url in [
+            (first, pages.chapter_url(1)),
+            (second, pages.chapter_url(2)),
+            (first, pages.chapter_url(1)),
+            (second, pages.chapter_url(2)),
+        ]
+    ]
+
+    assert cleaned == [
+        "<p>The lamp on shelf 1 burned low.</p>\n\n\n<p>Odalys counted 1 moths.</p>",
+        "<p>The lamp on shelf 2 burned low.</p>\n\n\n<p>Odalys counted 2 moths.</p>",
+        "<p>The lamp on shelf 1 burned low.</p>\n\n\n<p>Odalys counted 1 moths.</p>",
+        "<p>The lamp on shelf 2 burned low.</p>\n\n\n<p>Odalys counted 2 moths.</p>",
+    ]
+
+
+def test_chapter_number_past_the_list_page_is_a_parse_error(
+    tmp_path, capsys, no_terminal
+):
+    site = pages.site(107)
+    site[pages.list_url(2)] = pages.novel_page(first=51, last=99, page=2, last_page=3)
+
+    code, fetcher = run_command(
+        site, pages.NOVEL_URL, "-c", "100-", "-o", str(tmp_path)
     )
 
-    with pytest.raises(ParseError):
-        list(source.chapters(novel, [107]))
+    assert code == 1
+    book = tmp_path / "The Lantern Archivist (100-106).epub"
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [book.name]
+    assert (
+        "Chapter 107 stopped the run. "
+        f"The page {pages.NOVEL_URL} does not have the expected layout: "
+        "chapter 107 is not in the chapter list." in capsys.readouterr().err
+    )
+    assert fetcher.requests == [
+        pages.list_url(1),
+        pages.list_url(3),
+        pages.list_url(2),
+        *(pages.chapter_url(n) for n in range(101, 108)),
+    ]
+    nav = [item.title for item in epub.read_epub(str(book)).toc]
+    assert nav[1:] == [pages.chapter_title(n) for n in range(101, 108)]
 
 
 @pytest.mark.parametrize(
@@ -379,7 +525,6 @@ def test_command_writes_a_book_with_no_cover_for_a_cover_address_that_cannot_be_
     assert list(book.get_items_of_type(ebooklib.ITEM_COVER)) == []
     assert fetcher.requests == [
         pages.NOVEL_URL,
-        pages.NOVEL_URL,
         *(pages.chapter_url(n) for n in (1, 2, 3)),
     ]
 
@@ -433,14 +578,31 @@ def test_command_shows_the_layout_text_for_a_novel_page_value_that_cannot_be_rea
 
 
 CHAPTER_PAGES = [
-    *pages.site(3).values(),
-    pages.chapter_page(["Rain fell on the <em>glass roof</em>.", "Ink &amp; ash."]),
-    pages.chapter_page(
-        ["A&nbsp;space, a &lt;tag&gt; and &#27; and caf\u00e9.", "<br>"]
+    (
+        pages.chapter_page(
+            ["The lamp on shelf 2 burned low.", "Odalys counted 2 moths."]
+        ),
+        "<p>The lamp on shelf 2 burned low.</p>\n\n\n<p>Odalys counted 2 moths.</p>",
     ),
-    pages.chapter_page(["<div><p>Nested</p><div class='ads-x'>ad</div></div>"]),
-    pages.chapter_page([]),
-    pages.chapter_page(["Lost text."], content_id="something-else"),
+    (
+        pages.chapter_page(["Rain fell on the <em>glass roof</em>.", "Ink &amp; ash."]),
+        "<p>Rain fell on the <em>glass roof</em>.</p>\n\n\n<p>Ink &amp; ash.</p>",
+    ),
+    (
+        pages.chapter_page(
+            ["A&nbsp;space, a &lt;tag&gt; and &#27; and caf\u00e9.", "<br>"]
+        ),
+        "<p>A\xa0space, a &lt;tag&gt; and \x1b and caf\u00e9.</p>",
+    ),
+    (
+        pages.chapter_page(["<div><p>Nested</p><div class='ads-x'>ad</div></div>"]),
+        "<div><p>Nested</p></div>",
+    ),
+    (pages.chapter_page([]), "ParseError: the chapter has no text"),
+    (
+        pages.chapter_page(["Lost text."], content_id="something-else"),
+        "ParseError: the chapter content was not found",
+    ),
 ]
 
 
@@ -451,17 +613,13 @@ def outcome(read, html: str) -> str:
         return f"ParseError: {error.reason}"
 
 
-def test_extract_chapter_and_clean_give_what_parse_chapter_content_gives():
+def test_extract_chapter_and_clean_give_the_text_that_the_book_had_before_the_split():
     source, _ = source_with({})
     url = pages.chapter_url(1)
 
     def split(html: str) -> str:
         return source.clean(extract_chapter(html, url), url)
 
-    outcomes = [outcome(split, html) for html in CHAPTER_PAGES]
-
-    assert outcomes == [
-        outcome(lambda html: parse_chapter_content(html, url), html)
-        for html in CHAPTER_PAGES
+    assert [outcome(split, html) for html, _ in CHAPTER_PAGES] == [
+        expected for _, expected in CHAPTER_PAGES
     ]
-    assert len(set(outcomes)) == len(CHAPTER_PAGES) - 1
