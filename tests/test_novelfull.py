@@ -358,6 +358,8 @@ def test_a_chapter_address_that_cannot_be_read_on_a_middle_list_page_is_a_parse_
     [
         f"/{pages.SLUG}.html?page={'9' * 5000}",
         f"/{pages.SLUG}.html?page=0",
+        f"/{pages.SLUG}.html?page=\u00b2",
+        f"/{pages.SLUG}.html?page=\u0663",
         "http://[x/the-lantern-archivist.html?page=3",
     ],
 )
