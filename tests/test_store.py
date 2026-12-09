@@ -198,6 +198,64 @@ def test_the_tables_have_the_columns_of_the_plan(store, home):
     }
 
 
+SCHEMA = (
+    """CREATE TABLE novel(
+  id INTEGER PRIMARY KEY, source TEXT NOT NULL, url TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL, info TEXT NOT NULL, total INTEGER NOT NULL,
+  cover_url TEXT, cover BLOB, cover_media_type TEXT,
+  book_path TEXT, book_selection TEXT, book_fingerprint TEXT, checked_at TEXT)""",
+    """CREATE TABLE alias(
+  text TEXT PRIMARY KEY,
+  novel_id INTEGER NOT NULL REFERENCES novel(id) ON DELETE CASCADE)""",
+    """CREATE TABLE chapter(
+  novel_id INTEGER NOT NULL REFERENCES novel(id) ON DELETE CASCADE,
+  key TEXT NOT NULL, seq INTEGER NOT NULL, position INTEGER,
+  title TEXT NOT NULL, url TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending','done','locked','failed')),
+  raw BLOB, sha256 TEXT, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, fetched_at TEXT,
+  PRIMARY KEY (novel_id, key), UNIQUE (novel_id, seq), UNIQUE (novel_id, position),
+  CHECK ((state = 'done') = (raw IS NOT NULL)))""",
+)
+
+
+def test_the_tables_are_made_with_the_sql_of_the_plan(store, home):
+    with connect(home) as db:
+        made = [
+            row[0]
+            for row in db.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' ORDER BY rowid"
+            )
+        ]
+
+    assert [" ".join(sql.split()) for sql in made] == [
+        " ".join(sql.split()) for sql in SCHEMA
+    ]
+
+
+def test_close_leaves_only_the_library_file(home):
+    store = Store.open(home)
+    record = saved(store)
+    store.save_body(record.id, key(1), body(1), NOW)
+    assert (home / "library.sqlite3-wal").exists()
+
+    store.close()
+
+    assert sorted(p.name for p in home.iterdir()) == ["library.sqlite3"]
+
+
+def test_sync_toc_gives_new_keys_their_seq_in_position_order(store, home):
+    record = store.save_novel(a_novel(), 3, NOW)
+
+    diff = store.sync_toc(record.id, {3: ref(3), 1: ref(1), 2: ref(2)}, complete=True)
+
+    assert diff.added == (1, 2, 3)
+    assert [row[:3] for row in chapter_rows(home, record.id)] == [
+        (key(1), 1, 1),
+        (key(2), 2, 2),
+        (key(3), 3, 3),
+    ]
+
+
 def test_a_second_open_keeps_the_stored_novel(home):
     store = Store.open(home)
     record = saved(store)
@@ -952,7 +1010,9 @@ def test_a_refused_open_closes_its_connection(home):
     assert [str(w.message) for w in caught if w.category is ResourceWarning] == []
 
 
-def test_a_full_disk_during_save_body_keeps_the_rows_and_names_the_cause(store, home):
+def test_a_write_over_the_page_limit_keeps_the_rows_and_gives_the_full_disk_text(
+    store, home
+):
     record = saved(store)
     store.save_body(record.id, key(1), body(1), NOW)
     pages = store._db.execute("PRAGMA page_count").fetchall()[0][0]
@@ -1046,6 +1106,7 @@ def test_only_a_library_that_cannot_be_opened_or_read_is_called_unusable(store, 
         " A later version of lightnovel-get made it."
     )
     assert caught.value.path == later / "library.sqlite3"
+    assert caught.value.reason == str(caught.value)
 
 
 def test_a_home_that_is_a_file_is_refused(home):
@@ -1216,13 +1277,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from lightnovel_get.model import ChapterRef
 from lightnovel_get.store import Store
-home, novel_id, role, seconds = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], float(sys.argv[4])
+home, novel_id, role, count = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 store = Store.open(home)
 placed = {n: ChapterRef(f"/lantern/{n}.html", f"https://novels.test/lantern/{n}.html", f"Chapter {n}") for n in range(1, 201)}
-end = time.monotonic() + seconds
-rounds = 0
-while time.monotonic() < end:
-    rounds += 1
+for rounds in range(1, count + 1):
     if role == "reader":
         store.novels()
         store.chapters(novel_id)
@@ -1245,7 +1303,7 @@ def test_two_writers_and_a_reader_on_one_home_get_no_locked_error(home):
     roles = ("writer", "writer", "reader")
     children = [
         subprocess.Popen(
-            [sys.executable, "-c", CHILD_WORKER, str(home), str(record.id), role, "2"],
+            [sys.executable, "-c", CHILD_WORKER, str(home), str(record.id), role, "60"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -1266,7 +1324,7 @@ def test_two_writers_and_a_reader_on_one_home_get_no_locked_error(home):
     for role, (returncode, out, errors) in zip(roles, results, strict=True):
         assert returncode == 0, errors
         assert "locked" not in errors
-        assert int(out) >= 5, f"the {role} did {out} rounds"
+        assert out == "60", f"the {role} did {out} rounds"
 
 
 CHILD_OPENER = """
