@@ -2715,3 +2715,170 @@ def test_the_request_for_a_redirect_target_keeps_each_character():
         "http://novel.test/page",
         "http://novel.test/next%7F%C2%A0%E2%80%AE",
     ]
+
+
+HAS_USER = "the address has a user name or a password"
+UNREADABLE_ADDRESS = "the tool cannot read the address"
+NOT_PRINTABLE = [
+    chr(n)
+    for n in [
+        0x00,
+        0x07,
+        0x1B,
+        0x1F,
+        0x7F,
+        0x85,
+        0x9B,
+        0xA0,
+        0x200B,
+        0x202E,
+        0x2028,
+        0x2029,
+        0x3000,
+        0xE000,
+        0xFEFF,
+        0xFFFE,
+        0xF0000,
+        0x10FFFF,
+    ]
+]
+REDIRECT_TARGET_FORMS = [
+    pytest.param("ftp://a.test/x{}y", NOT_HTTP, id="not-http-path"),
+    pytest.param("ftp://rea{}der@a.test/x", NOT_HTTP, id="not-http-user-name"),
+    pytest.param("ftp://a.test/x?q={}y", NOT_HTTP, id="not-http-query"),
+    pytest.param("ftp://a.test/x#{}y", NOT_HTTP, id="not-http-fragment"),
+    pytest.param("http://reader@a.test/x{}y", HAS_USER, id="user-path"),
+    pytest.param("http://rea{}der@a.test/x", HAS_USER, id="user-user-name"),
+    pytest.param("http://reader:se{}cret@a.test/x", HAS_USER, id="user-password"),
+    pytest.param("http://reader@a.test/x?q={}y", HAS_USER, id="user-query"),
+    pytest.param("http://reader@a.test/x#{}y", HAS_USER, id="user-fragment"),
+    pytest.param("https://reader@a.test/x{}y", HAS_USER, id="https-user-path"),
+    pytest.param("https://rea{}der@a.test/x", HAS_USER, id="https-user-user-name"),
+    pytest.param(
+        "https://reader:se{}cret@a.test/x", HAS_USER, id="https-user-password"
+    ),
+    pytest.param("http://a.test:99999/x{}y", UNREADABLE_ADDRESS, id="port-path"),
+    pytest.param("http://a.test:99999/x?q={}y", UNREADABLE_ADDRESS, id="port-query"),
+    pytest.param("http://a.test:99999/x#{}y", UNREADABLE_ADDRESS, id="port-fragment"),
+    pytest.param("https://a.test:99999/x{}y", UNREADABLE_ADDRESS, id="https-port-path"),
+    pytest.param("http://a..test/x{}y", UNREADABLE_ADDRESS, id="empty-label-path"),
+    pytest.param(
+        "https://a..test/x{}y", UNREADABLE_ADDRESS, id="https-empty-label-path"
+    ),
+    pytest.param("http://a{}b.test/x", UNREADABLE_ADDRESS, id="host"),
+    pytest.param("https://a{}b.test/x", UNREADABLE_ADDRESS, id="https-host"),
+    pytest.param("https:///x{}y", UNREADABLE_ADDRESS, id="https-no-host-path"),
+]
+REDIRECTS = pytest.mark.parametrize(
+    ("redirected", "stop", "prefix"),
+    [("page", FetchError, ""), ("robots.txt", RobotsError, "could not be read: ")],
+    ids=["page", "robots.txt"],
+)
+
+
+def result_of_a_redirect_to(
+    target: str, redirected: str
+) -> tuple[type[FetchError], str, list[str]]:
+    redirect = answer(302, location=target.encode().decode("latin-1"))
+    first = (answer(404), redirect) if redirected == "page" else (redirect,)
+    fetcher, session = replaced(*first, answer(body=b"late"), delay=0)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text("http://novel.test/page")
+
+    return type(raised.value), raised.value.reason, session.urls
+
+
+def requests_before_a_redirect(redirected: str) -> list[str]:
+    urls = ["http://novel.test/robots.txt", "http://novel.test/page"]
+    return urls if redirected == "page" else urls[:1]
+
+
+def printable(target: str) -> str:
+    return "".join(c if c.isprintable() else chr(0xFFFD) for c in target)
+
+
+@REDIRECTS
+@pytest.mark.parametrize(("form", "cause"), REDIRECT_TARGET_FORMS)
+def test_a_character_that_is_not_printable_in_each_part_of_a_redirect_target_becomes_u_fffd(
+    form, cause, redirected, stop, prefix
+):
+    urls = requests_before_a_redirect(redirected)
+    wrong = []
+    for character in NOT_PRINTABLE:
+        target = form.format(character)
+        reason = f"{prefix}the site sent a redirect to {printable(target)}, and {cause}"
+
+        got = result_of_a_redirect_to(target, redirected)
+
+        if got != (stop, reason, urls):
+            wrong.append((f"U+{ord(character):04X}", got))
+    assert wrong == []
+    assert not any(c.isprintable() for c in NOT_PRINTABLE)
+
+
+@REDIRECTS
+def test_each_character_of_a_redirect_target_with_a_wrong_port_that_is_not_printable_becomes_u_fffd(
+    redirected, stop, prefix
+):
+    urls = requests_before_a_redirect(redirected)
+    wrong = []
+    for block in code_point_blocks():
+        target = "https://a.test:99999/" + block
+        shown = printable(target)
+        reason = (
+            f"{prefix}the site sent a redirect to {shown}, and {UNREADABLE_ADDRESS}"
+        )
+
+        got = result_of_a_redirect_to(target, redirected)
+
+        if got != (stop, reason, urls):
+            wrong.append(f"U+{ord(block[0]):04X}")
+    assert wrong == []
+
+
+def characters_for_an_end() -> list[str]:
+    return [chr(n) for n in range(0x110000) if n <= 0xFF or chr(n).isspace()]
+
+
+def test_each_character_that_str_strip_removes_at_an_end_of_the_date_header_does_not_count():
+    characters = characters_for_an_end()
+    wrong = []
+    for character in characters:
+        expected = Retry(60.0 if character.isspace() else None)
+        for date in (character + D0, D0 + character):
+            got = classify(503, {"Retry-After": D60, "Date": date}, PAGE, PAGE, "")
+
+            if got != expected:
+                wrong.append((date, got))
+    assert wrong == []
+    assert sum(c.isspace() for c in characters) >= 25
+    headers = {"Retry-After": f" {D60} ", "Date": chr(0xA0) + D0 + chr(0x2028)}
+    assert classify(503, headers, PAGE, PAGE, "") == Retry(60.0)
+
+
+@pytest.mark.parametrize(
+    "date",
+    [{}, {"Date": D0}, {"Date": "x"}, {"Date": f" {D0} "}],
+    ids=["no-date-header", "a-date", "not-a-date", "a-date-with-a-space-at-each-end"],
+)
+def test_each_character_that_str_strip_removes_at_an_end_of_a_number_does_not_count(
+    date,
+):
+    characters = characters_for_an_end()
+    wrong = []
+    for character in characters:
+        for value in (character + "7", "7" + character):
+            if character.isspace():
+                expected = Retry(7.0)
+            elif character in "0123456789":
+                expected = Retry(float(value))
+            else:
+                expected = Retry(None)
+
+            got = classify(503, {"Retry-After": value, **date}, PAGE, PAGE, "")
+
+            if got != expected:
+                wrong.append((value, got))
+    assert wrong == []
+    assert sum(c.isspace() for c in characters) >= 25
