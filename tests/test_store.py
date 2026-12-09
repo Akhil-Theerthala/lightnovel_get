@@ -1051,9 +1051,12 @@ def test_only_a_library_that_cannot_be_opened_or_read_is_called_unusable(store, 
 def test_a_home_that_is_a_file_is_refused(home):
     home.write_bytes(b"not a folder")
 
-    with pytest.raises(StoreError):
+    with pytest.raises(StoreError) as caught:
         Store.open(home)
 
+    path = home / "library.sqlite3"
+    assert str(caught.value).startswith(f"The library {path} cannot be opened: ")
+    assert caught.value.path == path
     assert home.read_bytes() == b"not a folder"
 
 
