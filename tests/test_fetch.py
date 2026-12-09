@@ -1939,6 +1939,10 @@ EARLY_HINTS = b"HTTP/1.1 103 Early Hints\r\nLink: </s.css>; rel=preload\r\n\r\n"
 DISALLOW_ALL = b"User-agent: *\nDisallow: /\n"
 
 
+def interim(status: int) -> bytes:
+    return f"HTTP/1.1 {status} Interim\r\nLink: </s.css>; rel=preload\r\n\r\n".encode()
+
+
 def raw_answer(body: bytes, status: str = "200 OK", headers: str = "") -> bytes:
     head = f"HTTP/1.1 {status}\r\n{headers}Content-Length: {len(body)}\r\n\r\n"
     return head.encode() + body
@@ -2042,8 +2046,9 @@ def test_a_103_before_a_block_is_not_an_empty_page(raw_serve):
     assert [path for _, path in server.requests] == ["/robots.txt", "/page"]
 
 
+@pytest.mark.parametrize("status", [101, 102, 103, 199])
 def test_the_tool_does_not_use_a_connection_again_after_an_interim_answer(
-    raw_serve,
+    raw_serve, status
 ):
     robots_requests = []
 
@@ -2052,7 +2057,7 @@ def test_the_tool_does_not_use_a_connection_again_after_an_interim_answer(
             return raw_answer(b"page"), b""
         robots_requests.append(path)
         if len(robots_requests) == 1:
-            return EARLY_HINTS, raw_answer(DISALLOW_ALL)
+            return interim(status), raw_answer(DISALLOW_ALL)
         return raw_answer(b"User-agent: *\nDisallow: /private\n"), b""
 
     server = raw_serve(respond)
@@ -2071,6 +2076,38 @@ def test_the_tool_does_not_use_a_connection_again_after_an_interim_answer(
         "/robots.txt",
         "/page",
     ]
+
+
+@pytest.mark.parametrize("method", ["text", "content"])
+@pytest.mark.parametrize("status", [101, 103, 199])
+def test_the_tool_does_not_use_a_connection_again_after_an_interim_answer_for_a_page(
+    raw_serve, status, method
+):
+    def respond(path: str) -> tuple[bytes, bytes]:
+        if path == "/robots.txt":
+            return raw_answer(b"", "404 Not Found"), b""
+        if path == "/first":
+            return interim(status), raw_answer(b"held")
+        return raw_answer(b"second"), b""
+
+    server = raw_serve(respond)
+    fetcher, _ = quiet_fetcher(delay=0, timeout=5)
+    read = getattr(fetcher, method)
+
+    with pytest.raises(FetchError) as raised:
+        read(server.url + "/first")
+    second = read(server.url + "/second")
+
+    assert type(raised.value) is FetchError
+    assert raised.value.reason == UNREADABLE_ANSWER
+    assert raised.value.url == server.url + "/first"
+    assert second == (b"second" if method == "content" else "second")
+    first = server.requests[0][0]
+    assert [path for number, path in server.requests if number == first] == [
+        "/robots.txt",
+        "/first",
+    ]
+    assert [path for number, path in server.requests if number != first] == ["/second"]
 
 
 @pytest.mark.parametrize(
