@@ -2200,6 +2200,46 @@ def test_a_failed_chapter_with_a_book_that_was_not_written_has_no_note(
     )
 
 
+def test_a_failed_chapter_has_no_note_when_a_file_with_its_note_was_not_replaced(
+    tmp_path, capsys, monkeypatch
+):
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+    run(FakeSource(count=3, failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+    book = tmp_path / "Dust and Brass.epub"
+    assert chapter_texts(book) == ["1", "note", "3"]
+    before = book.read_bytes()
+    capsys.readouterr()
+    monkeypatch.setattr("lightnovel_get.run.write_epub", no_space)
+
+    code = run(FakeSource(count=4, failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert book.read_bytes() == before
+    assert capsys.readouterr().err == (
+        "Chapter 2 has no text on the site.\n"
+        f"The file {book} was not written: [Errno 28] No space left on device\n"
+    )
+
+
+def test_a_failed_chapter_has_no_note_when_the_tool_keeps_a_file_with_its_note(
+    tmp_path, capsys
+):
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+    book = kept_book(tmp_path, tmp_path, FakeSource(count=5, failures={2: error}))
+    assert chapter_texts(book) == ["1", "note", "3", "4", "5"]
+    before = book.read_bytes()
+    capsys.readouterr()
+
+    code = run(FakeSource(count=3, failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert book.read_bytes() == before
+    assert capsys.readouterr().err == (
+        "Chapter 2 has no text on the site.\n"
+        f"{book} has 4 chapters and the new book has 2. The file was not replaced.\n"
+    )
+
+
 def test_a_failed_chapter_in_a_book_that_did_not_change_keeps_its_note_text(
     tmp_path, capsys
 ):
