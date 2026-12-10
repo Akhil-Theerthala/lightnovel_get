@@ -2180,6 +2180,33 @@ def test_a_new_title_on_the_site_writes_the_book_at_the_new_path(tmp_path, capsy
     )
 
 
+def test_a_run_from_a_different_folder_writes_the_book_there_and_the_old_file_stays(
+    tmp_path, capsys, monkeypatch
+):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.chdir(first)
+    run(FakeSource(count=2), NOVEL_URL)
+    before = (first / "Dust and Brass.epub").read_bytes()
+    capsys.readouterr()
+    monkeypatch.chdir(second)
+    source = FakeSource(count=3)
+
+    code = run(source, NOVEL_URL)
+
+    assert code == 0
+    assert source.chapter_requests == [3]
+    assert epub_files(first) == ["Dust and Brass.epub"]
+    assert (first / "Dust and Brass.epub").read_bytes() == before
+    assert epub_files(second) == ["Dust and Brass.epub"]
+    assert len(chapter_documents(second / "Dust and Brass.epub")) == 3
+    old, new = first / "Dust and Brass.epub", second / "Dust and Brass.epub"
+    assert capsys.readouterr().err == (
+        f"The book is now at {new}. The old file {old} stays.\n"
+    )
+
+
 def test_a_novel_that_a_second_process_forgets_stops_with_the_text(
     tmp_path, capsys, home
 ):
