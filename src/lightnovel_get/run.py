@@ -156,6 +156,8 @@ class NovelResult:
     failed: tuple[tuple[int, str], ...]
     book: BookSaved | None
     stop: StopReason | None
+    unwritten: OSError | StoreError | None = None
+    noted: frozenset[int] = frozenset()
 
 
 class CoverBlocked(Exception):
@@ -223,33 +225,38 @@ def download(
         stop = Blocked(error)
     except (FetchError, ParseError) as error:
         stop = Failed(error)
-    rows = store.chapters(novel_id)
-    listed = [row.position for row in rows if row.position is not None]
-    numbers = _resolve(selection, max(listed, default=0))
+    rows: list[StoredChapter] = []
     book = None
+    unwritten: OSError | StoreError | None = None
     try:
-        book = _write_book(opened, selection, path, numbers, ctx)
+        rows = store.chapters(novel_id)
+        book = _write_book(opened, selection, path, rows, ctx)
     except KeyboardInterrupt:
         stop = Interrupted()
-    selected = _selected(store.chapters(novel_id), numbers)
+    except (OSError, StoreError) as error:
+        unwritten = error
+    selected = _selected(rows, _numbers(selection, rows))
+    failed = [row for row in selected if row.state is State.FAILED]
+    in_book = _own_seqs(path, opened.record.novel.url, selection) if failed else ()
     return NovelResult(
         title=opened.record.novel.title,
         done=sum(row.state is State.DONE for row in selected),
         locked_positions=_positions(selected, State.LOCKED),
-        failed=tuple(
-            (row.position or 0, row.last_error or "")
-            for row in selected
-            if row.state is State.FAILED
-        ),
+        failed=tuple((row.position or 0, row.last_error or "") for row in failed),
         book=book,
         stop=stop,
+        unwritten=unwritten,
+        noted=frozenset(row.position or 0 for row in failed if row.seq in in_book),
     )
 
 
 def exit_code(results: Sequence[NovelResult]) -> int:
     if any(isinstance(result.stop, Interrupted) for result in results):
         return 130
-    if any(result.stop is not None or result.failed for result in results):
+    if any(
+        result.stop is not None or result.failed or result.unwritten is not None
+        for result in results
+    ):
         return 1
     return 0
 
@@ -410,11 +417,10 @@ def _write_book(
     opened: Opened,
     selection: ChapterSelection,
     path: Path,
-    numbers: Sequence[int],
+    rows: Sequence[StoredChapter],
     ctx: Context,
 ) -> BookSaved | None:
     store, source, novel_id = ctx.store, opened.source, opened.record.id
-    rows = store.chapters(novel_id)
     urls = {row.key: row.url for row in rows}
     cleaned: dict[str, str] = {}
     for key, raw in store.bodies(novel_id):
@@ -434,7 +440,7 @@ def _write_book(
     by_file = {f"chapter-{row.seq:05d}.xhtml": row for row in rows}
     chosen = [by_file[chapter.file_name] for chapter in book.chapters]
     count = sum(row.state is State.DONE for row in chosen)
-    wanted = set(numbers)
+    wanted = set(_numbers(selection, rows))
     total = len(wanted) + sum(row.position not in wanted for row in chosen)
     print_ = fingerprint(book)
     remembered = record.book_path == path and record.book_selection == selection
@@ -459,6 +465,18 @@ def _resolve(selection: ChapterSelection, total: int) -> list[int]:
         return selection.resolve(total)
     except SelectionError:
         return []
+
+
+def _numbers(selection: ChapterSelection, rows: Sequence[StoredChapter]) -> list[int]:
+    listed = [row.position for row in rows if row.position is not None]
+    return _resolve(selection, max(listed, default=0))
+
+
+def _own_seqs(path: Path, url: str, selection: ChapterSelection) -> frozenset[int]:
+    identity = read_identity(path)
+    if identity is None or identity[0] != book_identifier(url, selection):
+        return frozenset()
+    return book_seqs(path)
 
 
 def _selected(

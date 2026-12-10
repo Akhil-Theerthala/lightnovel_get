@@ -45,7 +45,6 @@ from lightnovel_get.model import (
 from lightnovel_get.run import (
     Blocked,
     BookSaved,
-    ChapterFailed,
     ChapterStored,
     Context,
     CoverBlocked,
@@ -203,12 +202,9 @@ def _get(
         result = download(opened, selection, path, ctx)
     except SelectionError as error:
         return _usage_error(parser, err, f"--chapters: {error}")
-    except OSError as error:
-        _say(err, f"The file {path} was not written: {error}", style="red")
-        return 1
     finally:
         sink.finish()
-    _report(result, sink, record.novel, out, err)
+    _report(result, sink, record.novel, path, out, err)
     return exit_code([result])
 
 
@@ -240,11 +236,19 @@ def _examine(
 
 
 def _report(
-    result: NovelResult, sink: ConsoleSink, novel: Novel, out: Console, err: Console
+    result: NovelResult,
+    sink: ConsoleSink,
+    novel: Novel,
+    path: Path,
+    out: Console,
+    err: Console,
 ) -> None:
     stop = result.stop
     total = sink.ready.total if sink.ready is not None else None
     hint = False
+    for number, _ in result.failed:
+        note = " The book has a note in its place." if number in result.noted else ""
+        _say(err, f"Chapter {number} has no text on the site.{note}", style="yellow")
     match stop:
         case Interrupted():
             if total is None:
@@ -285,6 +289,13 @@ def _report(
         )
     elif book is not None:
         _say(out, f"{result.title}: no new chapters. The book did not change.")
+    elif isinstance(result.unwritten, StoreError):
+        if not (
+            isinstance(stop, StoreFailed) and str(stop.error) == str(result.unwritten)
+        ):
+            _say(err, str(result.unwritten), style="red")
+    elif result.unwritten is not None:
+        _say(err, f"The file {path} was not written: {result.unwritten}", style="red")
     elif stop is not None and not result.done:
         _say(err, "Nothing was saved.")
     if result.locked_positions:
@@ -326,13 +337,6 @@ class ConsoleSink:
                 self._ready(event)
             case ChapterStored(title=title, done=done):
                 self._update(done, title)
-            case ChapterFailed(position=position):
-                _say(
-                    self._err,
-                    f"Chapter {position} has no text on the site."
-                    " The book has a note in its place.",
-                    style="yellow",
-                )
             case BookSaved():
                 self.finish()
 

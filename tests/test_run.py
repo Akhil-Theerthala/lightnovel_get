@@ -693,7 +693,7 @@ def test_a_novel_that_a_second_process_forgets_stops_the_run(run, store, tmp_pat
     assert exit_code([result]) == 1
 
 
-def test_a_stored_text_that_does_not_agree_with_its_sha256_stops_with_a_store_error(
+def test_a_stored_text_that_does_not_agree_with_its_sha256_gives_a_store_error_and_no_book(
     run, store, tmp_path
 ):
     import sqlite3
@@ -706,9 +706,14 @@ def test_a_stored_text_that_does_not_agree_with_its_sha256_stops_with_a_store_er
         db.execute("UPDATE chapter SET sha256 = 'x' WHERE key = ?", (key(1),))
     db.close()
 
-    with pytest.raises(StoreError, match="does not agree with its sha256"):
-        run(source, ChapterSelection.parse("1-2"))
+    result = run(source, ChapterSelection.parse("1-2"))
 
+    assert isinstance(result.unwritten, StoreError)
+    assert str(result.unwritten).endswith(
+        "The text of chapter /dust-and-brass/1 does not agree with its sha256."
+    )
+    assert result.stop is None and result.book is None
+    assert exit_code([result]) == 1
     assert book.read_bytes() == before
 
 
@@ -816,6 +821,21 @@ def test_open_novel_saves_the_novel_and_gives_the_list(run, store):
 )
 def test_exit_code_of_each_result(stop, failed, code):
     result = NovelResult("Dust", 1, (2,), failed, None, stop)
+
+    assert exit_code([result]) == code
+
+
+@pytest.mark.parametrize(
+    ("stop", "unwritten", "code"),
+    [
+        (None, OSError(28, "No space left on device"), 1),
+        (None, StoreError(Path("l"), "r"), 1),
+        (Interrupted(), OSError(28, "No space left on device"), 130),
+        (Failed(FetchError("u", "r")), StoreError(Path("l"), "r"), 1),
+    ],
+)
+def test_exit_code_of_a_book_that_was_not_written(stop, unwritten, code):
+    result = NovelResult("Dust", 1, (), (), None, stop, unwritten=unwritten)
 
     assert exit_code([result]) == code
 

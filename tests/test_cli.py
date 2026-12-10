@@ -138,6 +138,24 @@ def epub_files(directory: Path) -> list[str]:
     return sorted(entry.name for entry in directory.iterdir())
 
 
+def panel(chapters: int) -> str:
+    return (
+        "╭─ Dust and Brass " + "─" * 34 + "╮\n"
+        "│ Author    Mira Okonkwo-Vale                       │\n"
+        "│ Status    Ongoing                                 │\n"
+        "│ Genres    Fantasy, Mystery                        │\n"
+        f"│ Chapters  {chapters:<39} │\n"
+        "│ Source    fake (https://fake.test/dust-and-brass) │\n"
+        "╰" + "─" * 51 + "╯\n"
+    )
+
+
+def masked(text: str) -> str:
+    text = re.sub(r"[━╸╺]+ *", "BAR ", text)
+    text = re.sub(r"(?:\d+|-):(?:\d\d|--):(?:\d\d|--)", "T", text)
+    return re.sub(r", [0-9.]+ (?:bytes|kB|MB)\)", ", SIZE)", text)
+
+
 def test_selected_chapters_are_written_and_the_run_succeeds(tmp_path, capsys):
     source = FakeSource()
 
@@ -1626,12 +1644,15 @@ def test_five_chapters_with_no_text_stop_with_the_layout_text(tmp_path, capsys):
 
     assert code == 1
     assert source.chapter_requests == [1, 2, 3, 4, 5, 6]
-    err = capsys.readouterr().err
-    assert err.endswith(
+    assert capsys.readouterr().err == (
+        "Chapter 2 has no text on the site.\n"
+        "Chapter 3 has no text on the site.\n"
+        "Chapter 4 has no text on the site.\n"
+        "Chapter 5 has no text on the site.\n"
+        "Chapter 6 has no text on the site.\n"
         "5 chapters in a row had no text. The page layout of fake.test has probably"
         " changed, and this version of the tool cannot read it.\n"
     )
-    assert "type the same command again" not in err
 
 
 def test_a_rerun_in_a_terminal_asks_no_chapters_question(
@@ -1731,6 +1752,351 @@ def test_a_stored_text_that_does_not_agree_with_its_sha256_keeps_the_book(
     assert capsys.readouterr().err == (
         f"The library {home / 'library.sqlite3'} cannot be used. The text of chapter"
         " /dust-and-brass/1 does not agree with its sha256.\n"
+    )
+
+
+def no_space(book, path):
+    raise OSError(28, "No space left on device")
+
+
+def test_ctrl_c_and_a_book_that_cannot_be_written_give_both_lines_and_130(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.setattr("lightnovel_get.run.write_epub", no_space)
+    source = FakeSource(count=4, failures={3: KeyboardInterrupt()})
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 130
+    assert epub_files(tmp_path) == []
+    output = capsys.readouterr()
+    assert masked(output.out) == panel(4) + (
+        "Dust and Brass: 4 chapters to download.\n"
+        "Chapters BAR 2/4 T T Chapter 2: Gear 2\n"
+    )
+    assert output.err == (
+        "Stopped. 2 of 4 chapters are stored on this computer.\n"
+        f"The file {tmp_path / 'Dust and Brass.epub'} was not written:"
+        " [Errno 28] No space left on device\n"
+        "To get the other 2 chapters, type the same command again.\n"
+    )
+
+
+def test_a_network_stop_and_a_store_error_in_the_write_give_both_lines(
+    tmp_path, capsys, monkeypatch
+):
+    from lightnovel_get.store import Store, StoreError
+
+    def broken(self, novel_id):
+        raise StoreError(
+            tmp_path / "l", f"The library {tmp_path / 'l'} cannot be used."
+        )
+
+    monkeypatch.setattr(Store, "bodies", broken)
+    failure = FetchError(f"{NOVEL_URL}/3", "HTTP 503 (after 4 attempts)")
+    source = FakeSource(count=4, failures={3: failure})
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert epub_files(tmp_path) == []
+    output = capsys.readouterr()
+    assert masked(output.out) == panel(4) + (
+        "Dust and Brass: 4 chapters to download.\n"
+        "Chapters BAR 2/4 T T Chapter 2: Gear 2\n"
+    )
+    assert output.err == (
+        "Chapter 3 stopped the run. The request for"
+        " https://fake.test/dust-and-brass/3 failed: HTTP 503 (after 4 attempts).\n"
+        f"The library {tmp_path / 'l'} cannot be used.\n"
+        "To get the other 2 chapters, type the same command again.\n"
+    )
+
+
+def test_a_book_that_cannot_be_written_after_a_full_run_returns_1(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.setattr("lightnovel_get.run.write_epub", no_space)
+
+    code = run(FakeSource(count=4), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert epub_files(tmp_path) == []
+    output = capsys.readouterr()
+    assert masked(output.out) == panel(4) + (
+        "Dust and Brass: 4 chapters to download.\n"
+        "Chapters BAR 4/4 T T Chapter 4: Gear 4\n"
+    )
+    assert output.err == (
+        f"The file {tmp_path / 'Dust and Brass.epub'} was not written:"
+        " [Errno 28] No space left on device\n"
+    )
+
+
+def test_the_same_store_error_in_the_run_and_in_the_write_is_shown_one_time(
+    tmp_path, capsys, monkeypatch
+):
+    from lightnovel_get.store import Store, StoreError
+
+    save_body = Store.save_body
+
+    def full(self, *args):
+        raise StoreError(tmp_path / "l", f"The library {tmp_path / 'l'} is full.")
+
+    def failing(self, novel_id, key, raw, now):
+        if key.endswith("/3"):
+            full(self)
+        save_body(self, novel_id, key, raw, now)
+
+    monkeypatch.setattr(Store, "save_body", failing)
+    monkeypatch.setattr(Store, "mark_written", full)
+
+    code = run(FakeSource(count=4), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert capsys.readouterr().err == f"The library {tmp_path / 'l'} is full.\n"
+
+
+def test_a_second_store_error_in_the_write_is_shown_after_the_first(
+    tmp_path, capsys, monkeypatch
+):
+    from lightnovel_get.store import Store, StoreError
+
+    save_body = Store.save_body
+
+    def failing(self, novel_id, key, raw, now):
+        if key.endswith("/3"):
+            raise StoreError(tmp_path / "l", f"The library {tmp_path / 'l'} is full.")
+        save_body(self, novel_id, key, raw, now)
+
+    def broken(self, novel_id):
+        raise StoreError(tmp_path / "l", f"The library {tmp_path / 'l'} is locked.")
+
+    monkeypatch.setattr(Store, "save_body", failing)
+    monkeypatch.setattr(Store, "bodies", broken)
+
+    code = run(FakeSource(count=4), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert capsys.readouterr().err == (
+        f"The library {tmp_path / 'l'} is full.\n"
+        f"The library {tmp_path / 'l'} is locked.\n"
+    )
+
+
+def test_a_failed_chapter_has_no_note_in_a_file_of_a_different_novel(
+    tmp_path, capsys, monkeypatch, type_answers
+):
+    book = tmp_path / "book.epub"
+    other = FakeSource(a_novel(url="https://fake.test/brass-and-dust"), count=3)
+    run(other, "https://fake.test/brass-and-dust", "-o", str(book))
+    capsys.readouterr()
+    type_answers("y")
+    monkeypatch.setattr("lightnovel_get.run.write_epub", no_space)
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+
+    code = run(
+        FakeSource(count=3, failures={2: error}),
+        NOVEL_URL,
+        "-c",
+        "all",
+        "-o",
+        str(book),
+    )
+
+    assert code == 1
+    assert chapter_documents(book) == [f"chapter-0000{n}.xhtml" for n in (1, 2, 3)]
+    assert capsys.readouterr().err == (
+        "Chapter 2 has no text on the site.\n"
+        f"The file {book} was not written: [Errno 28] No space left on device\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("count", "failures", "err", "rerun"),
+    [
+        pytest.param(
+            4,
+            {},
+            "Stopped. 4 of 4 chapters are stored on this computer.\n",
+            [],
+            id="complete",
+        ),
+        pytest.param(
+            5,
+            {5: FetchError(f"{NOVEL_URL}/5", "HTTP 503 (after 4 attempts)")},
+            "Stopped. 4 of 5 chapters are stored on this computer.\n"
+            "To get the other 1 chapter, type the same command again.\n",
+            [5],
+            id="after-a-stop",
+        ),
+    ],
+)
+def test_ctrl_c_in_the_write_of_the_book_keeps_the_old_file_and_returns_130(
+    tmp_path, capsys, monkeypatch, count, failures, err, rerun
+):
+    from lightnovel_get.epub import _DeflatedWriter
+
+    run(FakeSource(count=3), NOVEL_URL, "-o", str(tmp_path))
+    book = tmp_path / "Dust and Brass.epub"
+    before = book.read_bytes()
+    capsys.readouterr()
+    write = _DeflatedWriter.write
+    calls: list[int] = []
+
+    def interrupted(self):
+        calls.append(1)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        write(self)
+
+    monkeypatch.setattr(_DeflatedWriter, "write", interrupted)
+
+    code = run(
+        FakeSource(count=count, failures=failures), NOVEL_URL, "-o", str(tmp_path)
+    )
+
+    assert code == 130
+    assert epub_files(tmp_path) == [book.name]
+    assert book.read_bytes() == before
+    output = capsys.readouterr()
+    assert output.err == err
+    assert "Saved" not in output.out
+    source = FakeSource(count=count)
+
+    assert run(source, NOVEL_URL, "-o", str(tmp_path)) == 0
+    assert source.chapter_requests == rerun
+    assert len(chapter_documents(book)) == count
+
+
+def test_a_store_error_after_the_book_is_written_shows_the_error_and_no_saved_line(
+    tmp_path, capsys, monkeypatch
+):
+    from lightnovel_get.store import Store, StoreError
+
+    mark_written = Store.mark_written
+    calls: list[int] = []
+
+    def broken(self, novel_id, print_):
+        calls.append(1)
+        if len(calls) == 1:
+            raise StoreError(tmp_path / "l", f"The library {tmp_path / 'l'} is full.")
+        mark_written(self, novel_id, print_)
+
+    monkeypatch.setattr(Store, "mark_written", broken)
+    book = tmp_path / "Dust and Brass.epub"
+
+    code = run(FakeSource(count=4), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert epub_files(tmp_path) == [book.name]
+    assert len(chapter_documents(book)) == 4
+    output = capsys.readouterr()
+    assert masked(output.out) == panel(4) + (
+        "Dust and Brass: 4 chapters to download.\n"
+        "Chapters BAR 4/4 T T Chapter 4: Gear 4\n"
+    )
+    assert output.err == f"The library {tmp_path / 'l'} is full.\n"
+    source = FakeSource(count=4)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.chapter_requests == []
+    assert masked(capsys.readouterr().out) == panel(4) + (
+        f"Saved {book} (4 of 4 chapters, SIZE)\n"
+    )
+
+
+def test_a_failed_chapter_after_the_last_stored_one_has_no_note(tmp_path, capsys):
+    error = ParseError(f"{NOVEL_URL}/4", "the chapter content was not found")
+
+    code = run(FakeSource(count=4, failures={4: error}), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert chapter_documents(tmp_path / "Dust and Brass.epub") == [
+        f"chapter-0000{n}.xhtml" for n in (1, 2, 3)
+    ]
+    output = capsys.readouterr()
+    assert output.err == "Chapter 4 has no text on the site.\n"
+    assert output.out.splitlines()[-1].startswith(
+        f"Saved {tmp_path / 'Dust and Brass.epub'} (3 of 4 chapters, "
+    )
+
+
+def test_failed_chapters_are_named_in_position_order_at_the_end(tmp_path, capsys):
+    def no_text(*numbers: int) -> dict[int, BaseException]:
+        return {n: ParseError(f"{NOVEL_URL}/{n}", "no text") for n in numbers}
+
+    run(FakeSource(count=3, failures=no_text(2)), NOVEL_URL, "-o", str(tmp_path))
+    capsys.readouterr()
+    source = FakeSource(count=6, failures=no_text(2, 4))
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert source.chapter_requests == [4, 5, 6, 2]
+    assert capsys.readouterr().err == (
+        "Chapter 2 has no text on the site. The book has a note in its place.\n"
+        "Chapter 4 has no text on the site. The book has a note in its place.\n"
+    )
+
+
+def test_a_failed_chapter_comes_before_the_stop_text(tmp_path, capsys):
+    failures: dict[int, BaseException] = {
+        2: ParseError(f"{NOVEL_URL}/2", "no text"),
+        4: FetchError(f"{NOVEL_URL}/4", "HTTP 503 (after 4 attempts)"),
+    }
+
+    code = run(FakeSource(count=5, failures=failures), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    output = capsys.readouterr()
+    assert masked(output.out) == panel(5) + (
+        "Dust and Brass: 5 chapters to download.\n"
+        "Chapters BAR 2/5 T T Chapter 3: Gear 3\n"
+        f"Saved {tmp_path / 'Dust and Brass.epub'} (2 of 5 chapters, SIZE)\n"
+    )
+    assert output.err == (
+        "Chapter 2 has no text on the site. The book has a note in its place.\n"
+        "Chapter 4 stopped the run. The request for"
+        " https://fake.test/dust-and-brass/4 failed: HTTP 503 (after 4 attempts).\n"
+        "To get the other 3 chapters, type the same command again.\n"
+    )
+
+
+def test_a_failed_chapter_with_a_book_that_was_not_written_has_no_note(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.setattr("lightnovel_get.run.write_epub", no_space)
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+
+    code = run(FakeSource(count=3, failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert capsys.readouterr().err == (
+        "Chapter 2 has no text on the site.\n"
+        f"The file {tmp_path / 'Dust and Brass.epub'} was not written:"
+        " [Errno 28] No space left on device\n"
+    )
+
+
+def test_a_failed_chapter_in_a_book_that_did_not_change_keeps_its_note_text(
+    tmp_path, capsys
+):
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+    run(FakeSource(count=3, failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+    capsys.readouterr()
+
+    code = run(FakeSource(count=3, failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    output = capsys.readouterr()
+    assert output.err == (
+        "Chapter 2 has no text on the site. The book has a note in its place.\n"
+    )
+    assert output.out.splitlines()[-1] == (
+        "Dust and Brass: no new chapters. The book did not change."
     )
 
 
