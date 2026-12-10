@@ -12,6 +12,7 @@ from lightnovel_get.epub import (
     chapter_file,
     cover_from_bytes,
     fingerprint,
+    note_seqs,
     numbers_in,
     plan_book,
     read_identity,
@@ -247,7 +248,7 @@ def download(
     book = written if isinstance(written, BookSaved) else None
     selected = _selected(rows, _numbers(selection, rows))
     failed = [row for row in selected if row.state is State.FAILED]
-    in_book = book_seqs(path) if failed and book is not None else frozenset()
+    notes = note_seqs(path) if failed and book is not None else frozenset()
     return NovelResult(
         title=opened.record.novel.title,
         done=sum(row.state is State.DONE for row in selected),
@@ -256,7 +257,7 @@ def download(
         book=book,
         stop=stop,
         unwritten=unwritten,
-        noted=frozenset(row.position or 0 for row in failed if row.seq in in_book),
+        noted=frozenset(row.position or 0 for row in failed if row.seq in notes),
         kept=written if isinstance(written, BookKept) else None,
     )
 

@@ -18,6 +18,7 @@ from lightnovel_get.epub import (
     book_seqs,
     cover_from_bytes,
     fingerprint,
+    note_seqs,
     plan_book,
     read_identity,
     write_epub,
@@ -997,6 +998,66 @@ def test_a_chapter_text_cannot_make_a_note_mark(tmp_path):
     write_epub(planned, book)
 
     assert read_identity(book) == ("https://novels.test/dust-and-brass.html", 2)
+
+
+def a_book_with_two_note_pages(path: Path) -> None:
+    rows = [
+        stored(1, 1, State.DONE),
+        stored(2, 2, State.FAILED),
+        stored(3, 3, State.LOCKED),
+        stored(4, 4, State.DONE),
+    ]
+    planned = plan_book(RECORD, rows, texts(rows), ALL, None)
+    assert planned is not None
+    write_epub(planned, path)
+
+
+def test_note_seqs_gives_the_chapters_that_the_note_mark_names(tmp_path):
+    book = tmp_path / "book.epub"
+    a_book_with_two_note_pages(book)
+
+    assert note_seqs(book) == {2, 3}
+
+
+def test_note_seqs_of_a_book_with_no_note_page_and_of_a_text_file_is_empty(tmp_path):
+    book = tmp_path / "book.epub"
+    write_epub(a_book(3, 4, 10), book)
+    text = tmp_path / "notes.epub"
+    text.write_text("not a book")
+
+    assert note_seqs(book) == frozenset()
+    assert note_seqs(text) == frozenset()
+    assert note_seqs(tmp_path / "missing.epub") == frozenset()
+
+
+def test_note_seqs_of_a_zip_that_cannot_be_read_is_empty(tmp_path, monkeypatch):
+    book = tmp_path / "book.epub"
+    a_book_with_two_note_pages(book)
+
+    def fail(self, name, pwd=None):
+        raise RuntimeError("encrypted")
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", fail)
+
+    assert note_seqs(book) == frozenset()
+
+
+def test_note_seqs_leaves_out_a_marked_name_that_the_book_has_no_document_for(
+    tmp_path,
+):
+    book = tmp_path / "book.epub"
+    a_book_with_two_note_pages(book)
+    with zipfile.ZipFile(book) as archive:
+        entries = [(info, archive.read(info)) for info in archive.infolist()]
+    old, new = b'content="chapter-00002', b'content="chapter-00009.xhtml chapter-00002'
+    with zipfile.ZipFile(book, "w") as archive:
+        for info, data in entries:
+            if info.filename == "EPUB/content.opf":
+                assert old in data
+                data = data.replace(old, new)
+            archive.writestr(info, data)
+
+    assert note_seqs(book) == {2, 3}
 
 
 def test_a_note_page_is_marked_in_the_book_plan():

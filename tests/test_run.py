@@ -837,6 +837,28 @@ def test_a_book_with_the_same_number_of_chapters_replaces_the_file(
     assert result.book is not None and result.book.changed
 
 
+def test_a_failed_chapter_has_no_note_in_an_equal_book_that_another_library_replaced(
+    run, store, tmp_path
+):
+    failing = FakeSource.of(3)
+    failing.refused.add("2")
+    assert run(failing).noted == frozenset({2})
+    second = Store.open(tmp_path / "second")
+    try:
+        replaced = Run(second, run.out)(FakeSource.of(3))
+    finally:
+        second.close()
+    assert replaced.book is not None and replaced.book.changed
+    before = run.book.read_bytes()
+
+    result = run(failing)
+
+    assert [position for position, _ in result.failed] == [2]
+    assert result.noted == frozenset()
+    assert result.book == BookSaved(run.book, 2, 3, len(before), changed=False)
+    assert run.book.read_bytes() == before
+
+
 def test_open_novel_saves_the_novel_and_gives_the_list(run, store):
     source = FakeSource.of(1)
     ctx = run.context(source)

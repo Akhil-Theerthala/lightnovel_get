@@ -231,7 +231,7 @@ def fingerprint(book: Book) -> str:
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
-def read_identity(path: Path) -> tuple[str, int] | None:
+def _read_package(path: Path) -> tuple[ElementTree.Element, list[str]] | None:
     try:
         with zipfile.ZipFile(path) as archive:
             container = ElementTree.fromstring(archive.read("META-INF/container.xml"))
@@ -241,23 +241,43 @@ def read_identity(path: Path) -> tuple[str, int] | None:
             if rootfile is None:
                 return None
             package = ElementTree.fromstring(archive.read(rootfile.attrib["full-path"]))
-            names = archive.namelist()
+            return package, archive.namelist()
     except _UNREADABLE:
         return None
-    identifier = package.findtext(f".//{_DC}identifier")
-    if identifier is None:
-        return None
+
+
+def _chapter_files(
+    package: ElementTree.Element, names: list[str]
+) -> list[tuple[int, bool]]:
     notes = {
         note
         for meta in package.iter(f"{_OPF}meta")
         if meta.get("name") == _NOTE_MARK
         for note in meta.get("content", "").split()
     }
-    return identifier, sum(
-        1
+    return [
+        (int(match.group(1)), name.rsplit("/", 1)[-1] in notes)
         for name in names
-        if _CHAPTER_FILE.fullmatch(name) and name.rsplit("/", 1)[-1] not in notes
-    )
+        if (match := _CHAPTER_FILE.fullmatch(name))
+    ]
+
+
+def read_identity(path: Path) -> tuple[str, int] | None:
+    read = _read_package(path)
+    if read is None:
+        return None
+    package, names = read
+    identifier = package.findtext(f".//{_DC}identifier")
+    if identifier is None:
+        return None
+    return identifier, sum(not note for _, note in _chapter_files(package, names))
+
+
+def note_seqs(path: Path) -> frozenset[int]:
+    read = _read_package(path)
+    if read is None:
+        return frozenset()
+    return frozenset(seq for seq, note in _chapter_files(*read) if note)
 
 
 def book_seqs(path: Path) -> frozenset[int]:

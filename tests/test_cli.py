@@ -2219,6 +2219,40 @@ def test_a_failed_chapter_in_a_book_that_did_not_change_keeps_its_note_text(
     )
 
 
+def test_a_failed_chapter_has_no_note_in_an_equal_book_that_another_library_replaced(
+    tmp_path, capsys
+):
+    out = tmp_path / "books"
+    book = out / "Dust and Brass.epub"
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+
+    def run_in(library: str, source: FakeSource) -> int:
+        return main(
+            [NOVEL_URL, "-o", str(out)],
+            make_sources=lambda fetcher: (source,),
+            home=tmp_path / library,
+        )
+
+    assert run_in("library-a", FakeSource(count=3, failures={2: error})) == 1
+    assert chapter_texts(book) == ["1", "note", "3"]
+    assert run_in("library-b", FakeSource(count=3)) == 0
+    assert chapter_texts(book) == ["1", "2", "3"]
+    before = book.read_bytes()
+    capsys.readouterr()
+
+    code = run_in("library-a", FakeSource(count=3, failures={2: error}))
+
+    assert code == 1
+    assert book.read_bytes() == before
+    output = capsys.readouterr()
+    assert output.err == "Chapter 2 has no text on the site.\n"
+    assert masked(output.out) == panel(3) + (
+        "Dust and Brass (in your library): 1 of 3 chapters to download.\n"
+        "Chapters BAR 2/3 T T  \n"
+        "Dust and Brass: no new chapters. The book did not change.\n"
+    )
+
+
 def test_a_new_title_on_the_site_writes_the_book_at_the_new_path(tmp_path, capsys):
     run(FakeSource(count=2), NOVEL_URL, "-o", str(tmp_path))
     capsys.readouterr()
