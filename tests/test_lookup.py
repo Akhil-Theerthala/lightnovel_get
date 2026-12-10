@@ -27,6 +27,7 @@ def hit(title: str, source: str = "novelfull") -> Hit:
         ("Lamp\tand\nOil", "lamp and oil"),
         ("theory of lamps", "theory of lamps"),
         ("lamp the", "lamp the"),
+        ("Die Straße", "die straße"),
     ],
 )
 def test_norm_drops_case_punctuation_and_a_leading_article(text, expected):
@@ -52,6 +53,7 @@ NORM_TEXTS = [
     "Odalys’s Lamp",
     " the　lamp ",
     "İstanbul",
+    "Straße der ǅame",
 ]
 
 
@@ -82,6 +84,18 @@ def test_rank_compares_the_title_after_norm():
         hit("THE LANTERN ARCHIVST!"),
         hit("Lantern Archive Keeper"),
     ]
+
+
+def test_rank_compares_the_query_with_each_title_in_this_order():
+    hits = [hit("Oil Lamp"), hit("Lantern")]
+
+    assert rank("archive ash", hits) == [hit("Lantern"), hit("Oil Lamp")]
+
+
+def test_rank_uses_the_ratio_of_the_matching_blocks():
+    hits = [hit("Oil Lamp"), hit("Lamp Oils")]
+
+    assert rank("lamp oil", hits) == [hit("Lamp Oils"), hit("Oil Lamp")]
 
 
 def test_rank_keeps_the_order_of_hits_with_an_equal_score():

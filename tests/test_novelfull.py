@@ -1565,3 +1565,21 @@ def test_hit_has_the_fields_of_the_contract_in_their_order():
     )
     with pytest.raises(AttributeError):
         found.title = "Another Title"  # type: ignore[misc]
+
+
+def test_parse_search_reads_only_the_result_rows_of_the_container():
+    page = (
+        '<div class="list-truyen">'
+        + '<div class="row">'
+        + FIRST
+        + "</div>"
+        + '<div class="featured">'
+        + title_row("/featured.html", "Featured")
+        + "</div>"
+        + '<div class="row">'
+        + LAST
+        + "</div>"
+        + "</div>"
+    )
+
+    assert parse_search(page, SEARCH_PAGE) == GOOD_HITS
