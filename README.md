@@ -53,7 +53,7 @@ When the input is not a terminal, the tool asks no questions. A missing `--chapt
 | `--delay SECONDS` | The least time from the start of one request to a host name to the start of the next request to that host name. For a host name that is not `localhost`, `127.0.0.1` or `::1`, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. The tool rounds a `Crawl-delay` with a fraction up to whole seconds. A `Crawl-delay` of more than 120 seconds stops the download. | `1.0` |
 | `--version` | Print the version. | |
 
-The default file name is `<Title>.epub` for the full novel and `<Title> (<chapters>).epub` for a part.
+For the default file name, see [The book file](#the-book-file).
 
 ## Select chapters
 
@@ -72,13 +72,35 @@ A range that ends after the last chapter stops at the last chapter.
 
 ## If a download stops
 
-A failed chapter or Ctrl-C stops the download. The tool then writes an EPUB with the chapters that it has, and prints the command that downloads the remaining chapters:
+The tool stores each chapter in the [library folder](#the-library-folder) when the chapter arrives. A network failure that stays after the retries, a bot check, a login page, a robots.txt rule, or Ctrl-C stops the download. The tool then writes the EPUB with the stored chapters of the selection, at the same path as a full run:
 
 ```text
 Chapter 37 stopped the run. The request for https://novelfull.com/... failed: HTTP 503 (after 4 attempts).
-Saved Martial World (30-36).epub (7 chapters, 215.9 kB)
-To continue with the remaining chapters, run this command:
-lightnovel-get https://novelfull.com/martial-world.html --chapters '37-40, 60, 100-2276'
+Saved ~/Books/The Lantern Archivist.epub (36 of 120 chapters, 215.9 kB)
+To get the other 84 chapters, type the same command again.
+```
+
+Type the same command again to continue. The tool does not request a stored chapter a second time, and it gets the chapters that the site added since the last run. The last line comes only after a network failure or Ctrl-C. After a bot check, a login page or a robots.txt rule, try again later.
+
+When nothing is new, the tool does not write the file again:
+
+```text
+The Lantern Archivist: no new chapters. The book did not change.
+```
+
+A chapter page that does not exist or has no text does not stop the download. The book has a short note in place of that chapter, and a later run tries the chapter again. Five such chapters in a row stop the download, because the page layout of the site has probably changed. The tool does not request a chapter that the site shows as locked. The summary gives the count and the numbers of the locked chapters, and a later run gets them when the site frees them.
+
+When the site adds a chapter before a stored chapter, or removes a chapter, the book keeps each stored chapter, and the tool tells you:
+
+```text
+The site added 1 chapter before chapter 40. The book has it in the correct place.
+40 chapters are no longer on the site. The book keeps them.
+```
+
+Only one `lightnovel-get` run at a time sends requests to a host name. A second run on the same host name stops with exit code 1:
+
+```text
+A second lightnovel-get run uses novelfull.com now. Wait until it ends, then type the same command again.
 ```
 
 For a page or a cover, the tool tries a timeout, a failed connection, HTTP 429, and HTTP 5xx three more times. Before each new try, it waits 1, 2, and then 4 seconds. An HTTP 429 or 503 answer can ask for a different wait in its `Retry-After` header. The tool reads that value as a whole number of seconds, or as one HTTP date in the form `Wed, 21 Oct 2015 07:28:00 GMT` when the `Date` header of the answer is one date in that form too. For each other value, the tool uses its own waits. When the site asks for a wait of more than 0 seconds, the tool waits that time and shows the wait:
@@ -124,10 +146,52 @@ A bot check or a login page for the cover from the scheme, host name and port of
 
 | Exit code | Meaning |
 |---|---|
-| 0 | The EPUB has every selected chapter. |
-| 1 | The download failed or stopped early. |
-| 2 | An argument is not valid. |
+| 0 | The run reached its end, and no selected chapter failed. Locked chapters do not change this code. |
+| 1 | The download stopped early, or a selected chapter has no text on the site. |
+| 2 | An argument is not valid, or the output file needs an answer and the input is not a terminal. |
 | 130 | You pressed Ctrl-C. |
+
+## The book file
+
+The book path does not change when a download stops. All chapters give `<Title>.epub`. A part gives `<Title> (<chapters>).epub`, such as `The Lantern Archivist (1-50).epub`. The tool makes a long title shorter, so that the file name fits the file system.
+
+Before the first chapter request, the tool examines the book path. An EPUB that the tool wrote for the same novel and the same chapters is replaced with no question. The tool does not replace it with a book that has fewer chapters:
+
+```text
+~/Books/The Lantern Archivist.epub has 412 chapters and the new book has 20. The file was not replaced.
+```
+
+For each other file at the path, the tool asks in a terminal, and the default is No:
+
+```text
+~/Books/The Lantern Archivist.epub exists and this tool did not write it for this novel. Replace it? [y/N]
+```
+
+When the input is not a terminal, the tool stops with exit code 2 and the text `Give a different path with -o.`
+
+## The library folder
+
+The library folder keeps the stored chapters, the cover, and the facts of each novel. The tool makes the folder at the first run.
+
+| System | Library folder |
+|---|---|
+| macOS | `~/Library/Application Support/lightnovel-get` |
+| Linux | `$XDG_DATA_HOME/lightnovel-get`, or `~/.local/share/lightnovel-get` when `XDG_DATA_HOME` is not set |
+| Each system | The folder in the `LIGHTNOVEL_GET_HOME` variable, when it is set |
+
+The folder has `library.sqlite3` and a `locks` folder. The library remembers the book path of the last run with `all` or with a selection that has no end, such as `100-`. The same command then needs no `--chapters`, and in a terminal the tool asks no question. When `-o` gives a new path, the tool writes the book there and tells you:
+
+```text
+The book is now at ~/Books/new/The Lantern Archivist.epub. The old file ~/Books/The Lantern Archivist.epub stays.
+```
+
+To remove the library, make sure that no `lightnovel-get` run is active, then remove the folder. On macOS:
+
+```bash
+rm -r ~/Library/Application\ Support/lightnovel-get
+```
+
+The EPUB files stay. The next run makes an empty library and downloads each chapter again.
 
 ## Read the EPUB
 
@@ -151,11 +215,13 @@ The tests use invented pages and a server on `127.0.0.1`. They send no request t
 
 | Module | Job |
 |---|---|
-| `src/lightnovel_get/model.py` | The `Novel`, `ChapterRef`, `Listed`, `Paged`, `Cover`, and `ChapterSelection` types |
-| `src/lightnovel_get/fetch.py` | The HTTP client with the delay, the retries, and the bot check error |
+| `src/lightnovel_get/model.py` | The `Novel`, `ChapterRef`, `Listed`, `Paged`, `Cover`, `State`, and `ChapterSelection` types |
+| `src/lightnovel_get/fetch.py` | The HTTP client with the delay, the retries, the lock for each host name, and the bot check error |
 | `src/lightnovel_get/sources/` | One module for each site, and the `Source` protocol |
 | `src/lightnovel_get/toc.py` | The position of each chapter in a chapter list of pages |
-| `src/lightnovel_get/epub.py` | The EPUB writer |
-| `src/lightnovel_get/cli.py` | The arguments, the questions, and the progress bar |
+| `src/lightnovel_get/store.py` | The library: the SQLite file with the novels, the chapters, and the cover |
+| `src/lightnovel_get/run.py` | One run for a novel: the chapter list, the chapter downloads, the stop reasons, and the book write |
+| `src/lightnovel_get/epub.py` | The book plan from the stored chapters, the book path, and the EPUB writer |
+| `src/lightnovel_get/cli.py` | The arguments, the questions, the progress bar, and the texts on the screen |
 
 To add a site, write a class in `src/lightnovel_get/sources/` that has the members of the `Source` protocol. Then add the class to `default_sources` in `src/lightnovel_get/sources/__init__.py`. `NovelfullSource` in `src/lightnovel_get/sources/novelfull.py` is the example.
