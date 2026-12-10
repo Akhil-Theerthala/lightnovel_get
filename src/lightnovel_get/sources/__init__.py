@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 from lightnovel_get.fetch import Fetcher
 from lightnovel_get.model import ChapterRef, Novel, Toc
@@ -18,6 +19,17 @@ class ParseError(SourceError):
         super().__init__(f"{url}: {reason}")
         self.url = url
         self.reason = reason
+
+
+@dataclass(frozen=True)
+class Hit:
+    """One result row of a search, with the texts as the site gives them."""
+
+    title: str
+    url: str
+    source: str
+    authors: tuple[str, ...] = ()
+    latest: str = ""
 
 
 class Source(Protocol):
@@ -41,6 +53,13 @@ class Source(Protocol):
 
     def clean(self, raw: str, url: str) -> str:
         """Make the book text from a content element. Reads no state. Raises ParseError when no text stays."""
+        ...
+
+
+@runtime_checkable
+class Searchable(Protocol):
+    def search(self, query: str) -> Sequence[Hit]:
+        """Send one search request for the query. Raises FetchError."""
         ...
 
 

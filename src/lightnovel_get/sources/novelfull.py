@@ -4,14 +4,14 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Comment, Tag
 from bs4.filter import SoupStrainer
 
-from lightnovel_get.fetch import Fetcher, same_origin
+from lightnovel_get.fetch import Fetcher, FetchError, same_origin
 from lightnovel_get.model import ChapterRef, Novel, Paged
-from lightnovel_get.sources import ParseError
+from lightnovel_get.sources import Hit, ParseError
 
 PAGE_SIZE = 50
 MAX_LIST_PAGES = 10000
@@ -65,7 +65,7 @@ class NovelfullSource:
         return f"{self._base_url}/{slug}.html"
 
     def novel(self, url: str) -> tuple[Novel, Paged]:
-        url = self._canonical(url)
+        url = _canonical(url, self._base_url)
         page = parse_novel_page(self._fetcher.text(url), url)
         last_page = page.links
         if page.page_count > 1:
@@ -94,6 +94,15 @@ class NovelfullSource:
         )
         return novel, toc
 
+    def search(self, query: str) -> tuple[Hit, ...]:
+        query = query.strip()
+        if not query:
+            return ()
+        # A lone surrogate, from a byte of the command line that is not UTF-8, becomes "?".
+        keyword = urlencode({"keyword": query}, errors="replace")
+        url = f"{self._base_url}/search?{keyword}"
+        return parse_search(self._fetcher.text(url), url)
+
     def chapter(self, ref: ChapterRef) -> str:
         return extract_chapter(self._fetcher.text(ref.url), ref.url)
 
@@ -119,13 +128,6 @@ class NovelfullSource:
         if not fragment:
             raise ParseError(url, "the chapter has no text")
         return fragment
-
-    def _canonical(self, url: str) -> str:
-        typed = urlsplit(url)._replace(query="", fragment="")
-        # Raises the FetchError of the fetch client for an address that it refuses.
-        same_origin(typed.geturl(), self._base_url)
-        base = urlsplit(self._base_url)
-        return typed._replace(scheme=base.scheme, netloc=base.netloc).geturl()
 
     def _read_page(self, novel_url: str, number: int) -> tuple[ChapterRef, ...]:
         url = _list_url(novel_url, number)
@@ -165,6 +167,53 @@ def extract_chapter(html: str, url: str) -> str:
     if content is None:
         raise ParseError(url, "the chapter content was not found")
     return str(content)
+
+
+def parse_search(html: str, url: str) -> tuple[Hit, ...]:
+    hits: dict[str, Hit] = {}
+    for row in BeautifulSoup(html, "lxml").select("div.list-truyen div.row"):
+        hit = _hit(row, url)
+        if hit is not None and hit.url not in hits:
+            hits[hit.url] = hit
+    return tuple(hits.values())
+
+
+def _hit(row: Tag, page_url: str) -> Hit | None:
+    link = row.select_one("h3.truyen-title a[href]")
+    if link is None:
+        return None
+    try:
+        address = urljoin(page_url, str(link["href"]))
+        if _host(address) != _host(page_url):
+            return None
+        address = _canonical(address, page_url)
+    except (ValueError, FetchError):
+        return None
+    title = " ".join(str(link.get("title") or "").split()) or _text(link)
+    if not title:
+        return None
+    author = _row_text(row, "span.author")
+    return Hit(
+        title=title,
+        url=address,
+        source=NovelfullSource.name,
+        authors=(author,) if author else (),
+        latest=_row_text(row, "span.chapter-text"),
+    )
+
+
+def _row_text(row: Tag, selector: str) -> str:
+    tag = row.select_one(selector)
+    return _text(tag) if tag is not None else ""
+
+
+def _canonical(url: str, site: str) -> str:
+    """The address with no query and no fragment, on the scheme, host and port of the site."""
+    typed = urlsplit(url)._replace(query="", fragment="")
+    # Raises the FetchError of the fetch client for an address that it refuses.
+    same_origin(typed.geturl(), site)
+    base = urlsplit(site)
+    return typed._replace(scheme=base.scheme, netloc=base.netloc).geturl()
 
 
 def _content(html: str) -> Tag | None:

@@ -3,21 +3,37 @@ import re
 from pathlib import Path
 
 import ebooklib
+import fixture_site
 import novelfull_pages as pages
 import pytest
 from ebooklib import epub
 
 from lightnovel_get.cli import main
-from lightnovel_get.fetch import NotFoundError
+from lightnovel_get.fetch import (
+    BotCheckError,
+    Fetcher,
+    FetchError,
+    HostBusyError,
+    LoginWallError,
+    NotFoundError,
+    RobotsError,
+)
 from lightnovel_get.model import Access, ChapterRef, Paged, toc_total
 from lightnovel_get.sources import (
+    Hit,
     ParseError,
+    Searchable,
+    Source,
     SourceError,
     default_sources,
     source_for,
     source_named,
 )
-from lightnovel_get.sources.novelfull import NovelfullSource, extract_chapter
+from lightnovel_get.sources.novelfull import (
+    NovelfullSource,
+    extract_chapter,
+    parse_search,
+)
 
 
 class FakeFetcher:
@@ -1213,3 +1229,325 @@ def test_extract_chapter_and_clean_give_the_text_that_the_book_had_before_the_sp
     assert [outcome(split, html) for html, _ in CHAPTER_PAGES] == [
         expected for _, expected in CHAPTER_PAGES
     ]
+
+
+SEARCH_PAGE = "https://novels.test/search?keyword=lantern"
+
+
+def hit(title: str, path: str, authors: tuple[str, ...] = (), latest: str = "") -> Hit:
+    return Hit(title, "https://novels.test" + path, "novelfull", authors, latest)
+
+
+def result_page(*rows: str) -> str:
+    rows_html = "".join('<div class="row">' + row + "</div>" for row in rows)
+    return '<html><body><div class="list-truyen">' + rows_html + "</div></body></html>"
+
+
+def title_row(href: str, title: str) -> str:
+    return f'<h3 class="truyen-title"><a href="{href}" title="{title}">{title}</a></h3>'
+
+
+FIRST = title_row("/first-good.html", "First Good")
+LAST = title_row("/last-good.html", "Last Good")
+GOOD_HITS = (hit("First Good", "/first-good.html"), hit("Last Good", "/last-good.html"))
+
+
+def test_novelfull_source_is_searchable():
+    source, _ = source_with({})
+
+    class NoSearch:
+        name = "nosearch"
+
+        def matches(self, url: str) -> bool:
+            return False
+
+    assert isinstance(source, Searchable)
+    assert not isinstance(NoSearch(), Searchable)
+    assert not hasattr(Source, "search")
+
+
+@pytest.mark.parametrize(
+    ("query", "address"),
+    [
+        ("dust & brass's", "https://novels.test/search?keyword=dust+%26+brass%27s"),
+        ("  lantern \n", "https://novels.test/search?keyword=lantern"),
+        ("the lantern", "https://novels.test/search?keyword=the+lantern"),
+        ("a#b?c=d", "https://novels.test/search?keyword=a%23b%3Fc%3Dd"),
+        ("夜灯", "https://novels.test/search?keyword=%E5%A4%9C%E7%81%AF"),
+        ("lamp\udcffoil", "https://novels.test/search?keyword=lamp%3Foil"),
+    ],
+)
+def test_search_sends_one_request_with_the_encoded_query(query, address):
+    source, fetcher = source_with({address: pages.results_page([])})
+
+    assert source.search(query) == ()
+    assert fetcher.requests == [address]
+
+
+@pytest.mark.parametrize("query", ["", " ", "\t\n  "])
+def test_search_of_a_query_with_no_text_sends_no_request(query):
+    source, fetcher = source_with({})
+
+    assert source.search(query) == ()
+    assert fetcher.requests == []
+
+
+def test_search_gives_the_hits_of_the_page():
+    address = "https://novels.test/search?keyword=dust"
+    source, _ = source_with({address: pages.search_page("dust")})
+
+    assert source.search("dust") == (
+        hit(
+            "Dust and Brass",
+            "/dust-and-brass.html",
+            ("Wendell Ashgrove",),
+            "Chapter 12: The Gear of Hour 12",
+        ),
+    )
+
+
+class RaisingFetcher:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def text(self, url: str) -> str:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RobotsError(SEARCH_PAGE, "does not permit this address"),
+        BotCheckError(SEARCH_PAGE, "HTTP 403, a bot check"),
+        LoginWallError(SEARCH_PAGE, "the site sent the request to /auth/login"),
+        NotFoundError(SEARCH_PAGE, "HTTP 404, the page does not exist"),
+        HostBusyError(SEARCH_PAGE, "a second lightnovel-get run uses novels.test now"),
+        FetchError(SEARCH_PAGE, "HTTP 500 (after 4 attempts)"),
+    ],
+)
+def test_search_gives_each_error_of_the_fetch_client_to_the_caller(error):
+    source = NovelfullSource(RaisingFetcher(error), base_url=pages.BASE)
+
+    with pytest.raises(type(error)) as raised:
+        source.search("lantern")
+
+    assert raised.value is error
+
+
+def test_parse_search_reads_title_address_author_and_latest_chapter():
+    hits = parse_search(pages.search_page("a"), SEARCH_PAGE)
+
+    assert hits == (
+        Hit(
+            title="Lantern of the Archive",
+            url="https://novels.test/lantern-of-the-archive.html",
+            source="novelfull",
+            authors=("Tomas Reyes",),
+            latest="Chapter 95",
+        ),
+        Hit(
+            title="The Lantern Archivist",
+            url="https://novels.test/the-lantern-archivist.html",
+            source="novelfull",
+            authors=("Mira Okonkwo-Vale",),
+            latest="Chapter 120: Shelf 120 of the Archive",
+        ),
+        Hit(
+            title="Dust and Brass",
+            url="https://novels.test/dust-and-brass.html",
+            source="novelfull",
+            authors=("Wendell Ashgrove",),
+            latest="Chapter 12: The Gear of Hour 12",
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        pages.search_page("zzzz"),
+        pages.results_page([]),
+        "<html><body><p>The layout changed.</p></body></html>",
+        "",
+        '<div class="list-side"><div class="row">' + FIRST + "</div></div>",
+    ],
+)
+def test_parse_search_of_a_page_with_no_result_is_empty(html):
+    assert parse_search(html, SEARCH_PAGE) == ()
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        '<h3 class="truyen-title">No Link</h3>',
+        '<a href="/no-heading.html" title="No Heading">No Heading</a>',
+        '<h3 class="truyen-title"><a title="No Address">No Address</a></h3>',
+        title_row("http://[x/bad.html", "Bad Address"),
+        title_row("https://novels.test:abc/bad.html", "Bad Port"),
+        title_row("ftp://novels.test/bad.html", "Not HTTP"),
+        title_row("https://user:pw@novels.test/bad.html", "With A User"),
+        title_row("https://other.test/bad.html", "Other Host"),
+        title_row("https://novels.test.evil.example/bad.html", "Longer Host"),
+        title_row("mailto:keeper@novels.test", "Mail"),
+        '<h3 class="truyen-title"><a href="/no-title.html" title=""> </a></h3>',
+        '<h3 class="truyen-title"><a href="/no-title.html" title=" \t"><span>\n</span></a></h3>',
+    ],
+)
+def test_parse_search_skips_a_row_that_is_not_a_hit(row):
+    assert parse_search(result_page(FIRST, row, LAST), SEARCH_PAGE) == GOOD_HITS
+
+
+@pytest.mark.parametrize(
+    ("page", "href", "address"),
+    [
+        (SEARCH_PAGE, "/x.html?page=2#top", "https://novels.test/x.html"),
+        (SEARCH_PAGE, "x.html", "https://novels.test/x.html"),
+        (SEARCH_PAGE, "http://www.novels.test/x.html", "https://novels.test/x.html"),
+        (SEARCH_PAGE, "HTTPS://NOVELS.TEST/X.html", "https://novels.test/X.html"),
+        (SEARCH_PAGE, "https://novels.test:8443/x.html", "https://novels.test/x.html"),
+        (
+            "http://127.0.0.1:8123/search?keyword=x",
+            "/x.html",
+            "http://127.0.0.1:8123/x.html",
+        ),
+        (
+            "http://127.0.0.1:8123/search?keyword=x",
+            "https://127.0.0.1:9999/x.html#a",
+            "http://127.0.0.1:8123/x.html",
+        ),
+    ],
+)
+def test_hit_address_has_the_scheme_host_and_port_of_the_result_page(
+    page, href, address
+):
+    hits = parse_search(result_page(title_row(href, "Found")), page)
+
+    assert [found.url for found in hits] == [address]
+
+
+def test_the_first_of_two_rows_with_the_same_address_is_the_hit():
+    rows = (
+        title_row("/same.html", "First Title"),
+        title_row("https://www.novels.test/same.html?page=2", "Second Title"),
+        LAST,
+    )
+
+    assert parse_search(result_page(*rows), SEARCH_PAGE) == (
+        hit("First Title", "/same.html"),
+        hit("Last Good", "/last-good.html"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("link", "title"),
+    [
+        ('<a href="/t.html" title="  Spaced \n  Title ">Link Text</a>', "Spaced Title"),
+        ('<a href="/t.html" title=" \t ">Link  \n <b>Text</b> </a>', "Link Text"),
+        ('<a href="/t.html">Only   Text</a>', "Only Text"),
+    ],
+)
+def test_hit_title_is_the_title_attribute_or_else_the_link_text(link, title):
+    page = result_page(f'<h3 class="truyen-title">{link}</h3>')
+
+    assert [found.title for found in parse_search(page, SEARCH_PAGE)] == [title]
+
+
+def test_hit_authors_and_latest_chapter_come_from_their_own_row():
+    page = result_page(
+        title_row("/bare.html", "Bare")
+        + '<span class="author"> </span><span class="chapter-text"></span>',
+        title_row("/full.html", "Full")
+        + '<span class="author"> Ann  Bell, Cy Dorn </span>'
+        + '<a href="/full/9.html"><span class="chapter-text"> Chapter  9 </span></a>',
+        title_row("/none.html", "None"),
+    )
+
+    assert parse_search(page, SEARCH_PAGE) == (
+        hit("Bare", "/bare.html"),
+        hit("Full", "/full.html", ("Ann Bell, Cy Dorn",), "Chapter 9"),
+        hit("None", "/none.html"),
+    )
+
+
+def test_hit_keeps_each_character_of_the_site_that_is_not_white_space():
+    title = "Lamp\x01Oil \u202eDusk"
+    assert not any(char.isspace() for char in "\x01\u202e")
+    page = result_page(
+        title_row("/odd.html", title)
+        + '<span class="author">Ann\x01Bell</span>'
+        + '<span class="chapter-text">Chapter\u202e 3</span>'
+    )
+
+    assert parse_search(page, SEARCH_PAGE) == (
+        hit(title, "/odd.html", ("Ann\x01Bell",), "Chapter\u202e 3"),
+    )
+
+
+@pytest.fixture
+def local_source(tmp_path):
+    servers: list[fixture_site.FixtureServer] = []
+    fetchers: list[Fetcher] = []
+
+    def start(*flags: str) -> tuple[NovelfullSource, fixture_site.FixtureServer]:
+        server = fixture_site.build(["--chapters", "3", *flags]).start()
+        assert server.url.startswith("http://127.0.0.1:")
+        fetcher = Fetcher(delay=0)
+        servers.append(server)
+        fetchers.append(fetcher)
+        return NovelfullSource(fetcher, base_url=server.url), server
+
+    yield start
+    for fetcher in fetchers:
+        fetcher.close()
+    for server in servers:
+        server.close()
+
+
+def test_search_sends_one_search_request_after_the_robots_request(local_source):
+    source, server = local_source()
+
+    hits = source.search("lantern")
+
+    assert server.paths == ["/robots.txt", "/search?keyword=lantern"]
+    assert [(found.title, found.url) for found in hits] == [
+        ("Lantern of the Archive", server.url + "/lantern-of-the-archive.html"),
+        ("The Lantern Archivist", server.url + "/the-lantern-archivist.html"),
+    ]
+
+
+def test_search_of_a_query_with_no_text_sends_no_robots_request(local_source):
+    source, server = local_source()
+
+    assert source.search(" \t ") == ()
+    assert server.paths == []
+
+
+def test_search_that_robots_txt_does_not_permit_sends_no_search_request(
+    local_source, tmp_path
+):
+    rules = tmp_path / "rules.txt"
+    rules.write_text("User-agent: *\nDisallow: /search\n")
+    source, server = local_source("--robots", str(rules))
+
+    with pytest.raises(RobotsError):
+        source.search("lantern")
+
+    assert server.paths == ["/robots.txt"]
+
+
+@pytest.mark.parametrize(
+    ("query", "title", "total"),
+    [
+        ("the lantern archivist", "The Lantern Archivist", 3),
+        ("dust", "Dust and Brass", 12),
+    ],
+)
+def test_novel_of_a_hit_address_has_the_same_address(local_source, query, title, total):
+    source, _ = local_source()
+
+    (found,) = source.search(query)
+    novel, toc = source.novel(found.url)
+
+    assert novel.url == found.url
+    assert novel.title == title
+    assert toc_total(toc) == total
