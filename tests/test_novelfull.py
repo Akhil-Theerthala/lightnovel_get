@@ -637,11 +637,12 @@ def test_a_short_list_page_ends_the_list_before_the_count_of_the_novel_page(
     )
 
     assert code == 0
-    book = tmp_path / "The Lantern Archivist (100-106).epub"
+    book = tmp_path / "The Lantern Archivist (100-).epub"
     assert sorted(entry.name for entry in tmp_path.iterdir()) == [book.name]
+    assert shelves(book) == list(range(101, 108))
     shown = capsys.readouterr()
     assert shown.err == ""
-    assert shown.out.splitlines()[-1].startswith(f"Saved {book} (7 chapters, ")
+    assert shown.out.splitlines()[-1].startswith(f"Saved {book} (7 of 7 chapters, ")
     assert fetcher.requests == [
         pages.list_url(1),
         pages.list_url(3),
@@ -746,7 +747,7 @@ def test_command_writes_a_book_with_no_cover_for_a_cover_address_that_cannot_be_
     ]
 
 
-def test_command_saves_the_chapters_before_a_list_page_with_an_address_that_cannot_be_read(
+def test_a_list_page_with_an_address_that_cannot_be_read_stops_before_any_chapter(
     tmp_path, capsys, no_terminal
 ):
     site = pages.site(107)
@@ -757,14 +758,53 @@ def test_command_saves_the_chapters_before_a_list_page_with_an_address_that_cann
     code, fetcher = run_command(site, pages.NOVEL_URL, "-o", str(tmp_path))
 
     assert code == 1
-    assert sorted(entry.name for entry in tmp_path.iterdir()) == [
-        "The Lantern Archivist (1-50).epub"
-    ]
-    assert (
-        f"Chapter 51 stopped the run. The page {pages.list_url(2)} "
-        "does not have the expected layout: " in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+    err = capsys.readouterr().err
+    assert err.startswith(
+        f"The page {pages.list_url(2)} does not have the expected layout: "
     )
-    assert fetcher.requests[-2:] == [pages.chapter_url(50), pages.list_url(2)]
+    assert err.endswith("\nNothing was saved.\n")
+    assert err.count("\n") == 2
+    assert fetcher.requests == [pages.list_url(1), pages.list_url(3), pages.list_url(2)]
+
+
+@pytest.mark.parametrize("full_read", [False, True])
+def test_a_list_page_with_an_address_that_cannot_be_read_keeps_the_stored_book(
+    tmp_path, capsys, no_terminal, full_read
+):
+    site = pages.site(107)
+    run_command(site, pages.NOVEL_URL, "-o", str(tmp_path))
+    book = tmp_path / "The Lantern Archivist.epub"
+    before = book.read_bytes()
+    capsys.readouterr()
+    site[pages.list_url(2)] = with_unreadable_chapter_address(
+        site[pages.list_url(2)], 70
+    )
+    if full_read:
+        without_the_link(site, 103)
+
+    code, fetcher = run_command(site, pages.NOVEL_URL, "-o", str(tmp_path))
+
+    shown = capsys.readouterr()
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [book.name]
+    assert book.read_bytes() == before
+    assert shelves(book) == list(range(1, 108))
+    assert not any("/chapter-" in url for url in fetcher.requests)
+    if not full_read:
+        assert code == 0
+        assert fetcher.requests == [pages.NOVEL_URL, pages.list_url(3)]
+        assert shown.err == ""
+        assert shown.out.splitlines()[-1] == (
+            "The Lantern Archivist: no new chapters. The book did not change."
+        )
+        return
+    assert code == 1
+    assert fetcher.requests == [pages.NOVEL_URL, pages.list_url(3), pages.list_url(2)]
+    assert shown.err == (
+        f"The page {pages.list_url(2)} does not have the expected layout: "
+        "a chapter link has an address that the tool cannot read.\n"
+    )
+    assert shown.out.splitlines()[-1].startswith(f"Saved {book} (107 of 107 chapters, ")
 
 
 @pytest.mark.parametrize("fault", ["chapter address", "9" * 5000, "99999999"])
@@ -826,31 +866,40 @@ def list_requests(fetcher: FakeFetcher) -> list[str]:
     return [url for url in fetcher.requests if url.startswith(pages.NOVEL_URL)]
 
 
-def chapter_text(book: epub.EpubBook, number: int) -> str:
-    item = book.get_item_with_href(f"chapter-{number:05d}.xhtml")
-    assert item is not None
-    return item.get_content().decode()
+def shelves(path: Path) -> list[int | None]:
+    book = epub.read_epub(str(path))
+    items = [book.get_item_with_id(item_id) for item_id, _ in book.spine]
+    found = [
+        re.search(r"The lamp on shelf (\d+) burned low\.", item.get_content().decode())
+        for item in items
+        if item.get_name().startswith("chapter-")
+    ]
+    return [int(match.group(1)) if match else None for match in found]
+
+
+def shelf_at(position: int, fault: int) -> int:
+    return position if position < fault else position + 1
 
 
 @pytest.mark.parametrize(
     ("count", "fault", "chapters", "book", "numbers", "moved", "list_pages"),
     [
         (120, ("repeat", 70), "all", "", (1, 119), (70, 71), [1, 3, 2]),
-        (120, ("repeat", 110), "100-", " (100-119)", (100, 119), (110, 111), [1, 3, 2]),
+        (120, ("repeat", 110), "100-", " (100-)", (100, 119), (110, 111), [1, 3, 2]),
         (120, ("repeat", 55), "40-60", " (40-60)", (40, 60), (55, 56), [1, 3, 2]),
         (200, ("repeat", 70), "all", "", (1, 199), (70, 71), [1, 4, 2, 3]),
         (
             200,
             ("repeat", 70),
             "100-200",
-            " (100-199)",
+            " (100-200)",
             (100, 199),
             (100, 101),
             [1, 4, 2, 3],
         ),
-        (120, ("repeat", 30), "50-120", " (50-119)", (50, 119), (50, 51), [1, 3, 2]),
+        (120, ("repeat", 30), "50-120", " (50-120)", (50, 119), (50, 51), [1, 3, 2]),
         (120, ("repeat", 110), "101-110", " (101-110)", (101, 110), (110, 111), [1, 3]),
-        (120, ("missing", 75), "70-120", " (70-119)", (70, 119), (75, 76), [1, 3, 2]),
+        (120, ("missing", 75), "70-120", " (70-120)", (70, 119), (75, 76), [1, 3, 2]),
     ],
 )
 def test_a_repeated_or_missing_link_numbers_the_chapters_with_no_gap_to_the_end_of_the_list(
@@ -880,21 +929,21 @@ def test_a_repeated_or_missing_link_numbers_the_chapters_with_no_gap_to_the_end_
     path = tmp_path / f"The Lantern Archivist{book}.epub"
     assert sorted(entry.name for entry in tmp_path.iterdir()) == [path.name]
     first, last = numbers
-    assert chapter_documents(path) == [
-        f"chapter-{n:05d}.xhtml" for n in range(first, last + 1)
-    ]
+    expected = [shelf_at(n, link) for n in range(first, last + 1)]
+    assert shelves(path) == expected
     number, chapter = moved
-    text = chapter_text(epub.read_epub(str(path)), number)
-    assert f"The lamp on shelf {chapter} burned low." in text
+    assert expected[number - first] == chapter
     shown = capsys.readouterr()
     assert shown.err == ""
     saved = last - first + 1
-    assert shown.out.splitlines()[-1].startswith(f"Saved {path} ({saved} chapters, ")
+    assert shown.out.splitlines()[-1].startswith(
+        f"Saved {path} ({saved} of {saved} chapters, "
+    )
     assert f" {saved}/{saved} " in shown.out
     assert list_requests(fetcher) == [pages.list_url(page) for page in list_pages]
-    chapter_requests = [url for url in fetcher.requests if "/chapter-" in url]
-    assert len(chapter_requests) == saved
-    assert len(set(chapter_requests)) == saved
+    assert [url for url in fetcher.requests if "/chapter-" in url] == [
+        pages.chapter_url(shelf) for shelf in expected
+    ]
 
 
 def test_a_selection_after_the_end_of_the_list_is_a_usage_error(
@@ -931,24 +980,37 @@ def test_a_selection_on_one_middle_list_page_reads_only_that_list_page(
     ]
 
 
-def test_a_stop_after_a_repeated_link_gives_the_rest_of_the_selection_to_continue(
+def test_a_missing_page_after_a_repeated_link_gets_a_note_and_the_same_command_gets_it(
     tmp_path, capsys, no_terminal
 ):
     site = pages.site(120)
     link_to_the_chapter_before(site, 70)
-    del site[pages.chapter_url(81)]
+    page = site.pop(pages.chapter_url(81))
+    expected = [shelf_at(n, 70) for n in range(1, 120)]
 
-    code, _ = run_command(site, pages.NOVEL_URL, "-c", "all", "-o", str(tmp_path))
+    code, fetcher = run_command(site, pages.NOVEL_URL, "-c", "all", "-o", str(tmp_path))
 
     assert code == 1
-    assert sorted(entry.name for entry in tmp_path.iterdir()) == [
-        "The Lantern Archivist (1-79).epub"
+    book = tmp_path / "The Lantern Archivist.epub"
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == [book.name]
+    assert shelves(book) == [None if shelf == 81 else shelf for shelf in expected]
+    assert [url for url in fetcher.requests if "/chapter-" in url] == [
+        pages.chapter_url(shelf) for shelf in expected
     ]
-    err = capsys.readouterr().err
-    assert f"Chapter 80 stopped the run. The page {pages.chapter_url(81)} " in err
-    assert err.endswith(
-        f"lightnovel-get {pages.NOVEL_URL} --chapters 80-120 --output {tmp_path}\n"
+    shown = capsys.readouterr()
+    assert shown.err == (
+        "Chapter 80 has no text on the site. The book has a note in its place.\n"
     )
+    assert shown.out.splitlines()[-1].startswith(f"Saved {book} (118 of 119 chapters, ")
+    site[pages.chapter_url(81)] = page
+
+    code, fetcher = run_command(site, pages.NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert shelves(book) == expected
+    assert [url for url in fetcher.requests if "/chapter-" in url] == [
+        pages.chapter_url(81)
+    ]
 
 
 def test_a_file_name_of_the_output_is_kept_when_the_list_ends_before_the_count(
@@ -962,11 +1024,11 @@ def test_a_file_name_of_the_output_is_kept_when_the_list_ends_before_the_count(
 
     assert code == 0
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["lanterns.epub"]
-    assert len(chapter_documents(target)) == 119
+    assert shelves(target) == [shelf_at(n, 70) for n in range(1, 120)]
     assert (
         capsys.readouterr()
         .out.splitlines()[-1]
-        .startswith(f"Saved {target} (119 chapters, ")
+        .startswith(f"Saved {target} (119 of 119 chapters, ")
     )
 
 
@@ -974,7 +1036,7 @@ def test_a_file_name_of_the_output_is_kept_when_the_list_ends_before_the_count(
     ("count", "added", "links", "list_pages"),
     [(120, 1, 51, [1, 3, 2]), (200, 10, 60, [1, 4, 2]), (200, 60, 110, [1, 4, 2])],
 )
-def test_a_run_of_all_chapters_stops_at_a_list_page_with_more_links_than_the_page_size(
+def test_a_run_of_all_chapters_stops_before_any_chapter_at_a_list_page_with_more_links(
     tmp_path, capsys, no_terminal, count, added, links, list_pages
 ):
     site = pages.site(count)
@@ -983,21 +1045,13 @@ def test_a_run_of_all_chapters_stops_at_a_list_page_with_more_links_than_the_pag
     code, fetcher = run_command(site, pages.NOVEL_URL, "-c", "all", "-o", str(tmp_path))
 
     assert code == 1
-    book = tmp_path / "The Lantern Archivist (1-50).epub"
-    assert sorted(entry.name for entry in tmp_path.iterdir()) == [book.name]
-    assert chapter_documents(book) == [f"chapter-{n:05d}.xhtml" for n in range(1, 51)]
+    assert list(tmp_path.iterdir()) == []
     assert list_requests(fetcher) == [pages.list_url(page) for page in list_pages]
-    assert [url for url in fetcher.requests if "/chapter-" in url] == [
-        pages.chapter_url(n) for n in range(1, 51)
-    ]
-    assert fetcher.requests[-1] == pages.list_url(2)
-    shown = capsys.readouterr()
-    assert shown.out.splitlines()[-1].startswith(f"Saved {book} (50 chapters, ")
-    assert shown.err.endswith(
-        f"Chapter 51 stopped the run. The page {pages.list_url(2)} does not have "
-        f"the expected layout: the list page has {links} chapters, more than 50.\n"
-        "To continue with the remaining chapters, run this command:\n"
-        f"lightnovel-get {pages.NOVEL_URL} --chapters 51-{count} --output {tmp_path}\n"
+    assert fetcher.requests == [pages.list_url(page) for page in list_pages]
+    assert capsys.readouterr().err == (
+        f"The page {pages.list_url(2)} does not have the expected layout: "
+        f"the list page has {links} chapters, more than 50.\n"
+        "Nothing was saved.\n"
     )
 
 
@@ -1014,12 +1068,10 @@ def test_a_selection_that_starts_on_a_list_page_with_more_links_than_the_page_si
     assert code == 1
     assert list(tmp_path.iterdir()) == []
     assert fetcher.requests == [pages.list_url(1), pages.list_url(3), pages.list_url(2)]
-    assert capsys.readouterr().err.endswith(
-        f"Chapter 51 stopped the run. The page {pages.list_url(2)} does not have "
-        "the expected layout: the list page has 51 chapters, more than 50.\n"
+    assert capsys.readouterr().err == (
+        f"The page {pages.list_url(2)} does not have the expected layout: "
+        "the list page has 51 chapters, more than 50.\n"
         "Nothing was saved.\n"
-        "To continue with the remaining chapters, run this command:\n"
-        f"lightnovel-get {pages.NOVEL_URL} --chapters 51-60 --output {tmp_path}\n"
     )
 
 
@@ -1036,9 +1088,7 @@ def test_a_selection_that_needs_no_middle_list_page_does_not_read_one_with_more_
     assert code == 0
     book = tmp_path / "The Lantern Archivist (101-110).epub"
     assert sorted(entry.name for entry in tmp_path.iterdir()) == [book.name]
-    assert chapter_documents(book) == [
-        f"chapter-{n:05d}.xhtml" for n in range(101, 111)
-    ]
+    assert shelves(book) == list(range(101, 111))
     assert fetcher.requests == [
         pages.list_url(1),
         pages.list_url(3),
