@@ -3028,6 +3028,105 @@ def test_a_cover_address_in_the_warning_for_a_file_that_is_no_image_shows_a_repl
     )
 
 
+def kept_book(tmp_path: Path, folder: Path, source: FakeSource) -> Path:
+    main(
+        [NOVEL_URL, "-o", str(folder)],
+        make_sources=lambda fetcher: (source,),
+        home=tmp_path / "first-library",
+    )
+    return folder / "Dust and Brass.epub"
+
+
+def test_the_kept_file_line_after_a_stop_comes_after_the_stop_text(tmp_path, capsys):
+    book = kept_book(tmp_path, tmp_path, FakeSource(count=4))
+    before = book.read_bytes()
+    capsys.readouterr()
+
+    code = run(
+        FakeSource(count=4, failures={3: a_503(3)}), NOVEL_URL, "-o", str(tmp_path)
+    )
+
+    assert code == 1
+    assert book.read_bytes() == before
+    output = capsys.readouterr()
+    assert masked(output.out) == panel(4) + (
+        "Dust and Brass: 4 chapters to download.\n"
+        "Chapters BAR 2/4 T T Chapter 2: Gear 2\n"
+    )
+    assert output.err == (
+        "Chapter 3 stopped the run. The request for"
+        " https://fake.test/dust-and-brass/3 failed: HTTP 503 (after 4 attempts).\n"
+        f"{book} has 4 chapters and the new book has 2. The file was not replaced.\n"
+        "To get the other 2 chapters, type the same command again.\n"
+    )
+
+
+def test_the_kept_file_line_after_a_stop_is_on_a_line_of_its_own(
+    tmp_path, capsys, monkeypatch
+):
+    folder = tmp_path / ("out" + MARK)
+    book = kept_book(tmp_path, folder, FakeSource(count=4))
+    before = book.read_bytes()
+    terminal = one_terminal(monkeypatch, 200)
+
+    code = run(
+        FakeSource(count=4, failures={3: a_503(3)}), NOVEL_URL, "-o", str(folder)
+    )
+
+    assert code == 1
+    assert book.read_bytes() == before
+    assert no_raw_mark(terminal.getvalue())
+    assert masked(final_screen(terminal.getvalue())) == panel(4) + (
+        "Dust and Brass: 4 chapters to download.\n"
+        "Chapters BAR 2/4 T T Chapter 2: Gear 2\n"
+        "Chapter 3 stopped the run. The request for"
+        " https://fake.test/dust-and-brass/3 failed: HTTP 503 (after 4 attempts).\n"
+        f"{tmp_path}/out{REPLACED}/Dust and Brass.epub has 4 chapters and the new book"
+        " has 2. The file was not replaced.\n"
+        "To get the other 2 chapters, type the same command again.\n"
+    )
+
+
+def test_the_kept_file_line_after_a_full_run_is_the_last_line_on_a_line_of_its_own(
+    tmp_path, capsys, monkeypatch
+):
+    folder = tmp_path / ("out" + MARK)
+    book = kept_book(tmp_path, folder, FakeSource(count=4))
+    before = book.read_bytes()
+    terminal = one_terminal(monkeypatch, 200)
+
+    code = run(FakeSource(count=3), NOVEL_URL, "-o", str(folder))
+
+    assert code == 0
+    assert book.read_bytes() == before
+    assert no_raw_mark(terminal.getvalue())
+    assert masked(final_screen(terminal.getvalue())) == panel(3) + (
+        "Dust and Brass: 3 chapters to download.\n"
+        "Chapters BAR 3/3 T T Chapter 3: Gear 3\n"
+        f"{tmp_path}/out{REPLACED}/Dust and Brass.epub has 4 chapters and the new book"
+        " has 3. The file was not replaced.\n"
+    )
+
+
+def test_the_kept_file_line_after_a_stop_in_the_list_pages_is_on_a_line_of_its_own(
+    tmp_path, capsys, monkeypatch
+):
+    book = kept_book(tmp_path, tmp_path, FakeSource(count=12))
+    run(FakeSource(count=4), NOVEL_URL, "-o", str(tmp_path))
+    before = book.read_bytes()
+    terminal = one_terminal(monkeypatch, 200)
+    error = FetchError(f"{NOVEL_URL}?page=2", "HTTP 503 (after 4 attempts)")
+
+    code = run(PagedSource(page_failure=error), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert book.read_bytes() == before
+    assert masked(final_screen(terminal.getvalue())) == panel(12) + (
+        f"The request for {NOVEL_URL}?page=2 failed: HTTP 503 (after 4 attempts).\n"
+        f"{book} has 12 chapters and the new book has 4. The file was not replaced.\n"
+    )
+
+
 def test_a_cover_warning_is_on_a_line_of_its_own_and_no_loading_text_stays(
     tmp_path, serve, monkeypatch
 ):

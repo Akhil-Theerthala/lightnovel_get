@@ -30,6 +30,7 @@ from lightnovel_get.model import (
 )
 from lightnovel_get.run import (
     Blocked,
+    BookKept,
     BookSaved,
     ChapterFailed,
     ChapterStored,
@@ -785,11 +786,9 @@ def test_a_smaller_book_with_the_same_identifier_does_not_replace_a_larger_one(
         second.close()
 
     assert result.book is None
+    assert result.kept == BookKept(run.book, 4, 2)
     assert run.book.read_bytes() == before
-    (warned,) = other.of(Warned)
-    assert warned.text == (
-        f"{run.book} has 4 chapters and the new book has 2. The file was not replaced."
-    )
+    assert other.of(Warned) == []
 
 
 def test_a_smaller_book_of_another_selection_replaces_a_larger_file(run, store):

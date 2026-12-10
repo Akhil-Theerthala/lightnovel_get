@@ -295,6 +295,14 @@ def _report(
         )
     elif book is not None:
         _say(out, f"{result.title}: no new chapters. The book did not change.")
+    elif result.kept is not None:
+        kept = result.kept
+        _say(
+            err,
+            f"{shown(kept.path)} has {kept.on_disk} chapters and the new book has"
+            f" {kept.new}. The file was not replaced.",
+            style="yellow",
+        )
     elif isinstance(result.unwritten, StoreError):
         if not (
             isinstance(stop, StoreFailed) and str(stop.error) == str(result.unwritten)

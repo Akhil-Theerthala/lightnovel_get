@@ -98,6 +98,13 @@ class BookSaved:
     changed: bool
 
 
+@dataclass(frozen=True)
+class BookKept:
+    path: Path
+    on_disk: int
+    new: int
+
+
 Event = (
     NovelReady | ListPage | ChapterStored | ChapterFailed | Waiting | Warned | BookSaved
 )
@@ -159,6 +166,7 @@ class NovelResult:
     stop: StopReason | None
     unwritten: OSError | StoreError | None = None
     noted: frozenset[int] = frozenset()
+    kept: BookKept | None = None
 
 
 class CoverBlocked(Exception):
@@ -227,15 +235,16 @@ def download(
     except (FetchError, ParseError) as error:
         stop = Failed(error)
     rows: list[StoredChapter] = []
-    book = None
+    written = None
     unwritten: OSError | StoreError | None = None
     try:
         rows = store.chapters(novel_id)
-        book = _write_book(opened, selection, path, rows, ctx)
+        written = _write_book(opened, selection, path, rows, ctx)
     except KeyboardInterrupt:
         stop = Interrupted()
     except (OSError, StoreError) as error:
         unwritten = error
+    book = written if isinstance(written, BookSaved) else None
     selected = _selected(rows, _numbers(selection, rows))
     failed = [row for row in selected if row.state is State.FAILED]
     in_book = _own_seqs(path, opened.record.novel.url, selection) if failed else ()
@@ -248,6 +257,7 @@ def download(
         stop=stop,
         unwritten=unwritten,
         noted=frozenset(row.position or 0 for row in failed if row.seq in in_book),
+        kept=written if isinstance(written, BookKept) else None,
     )
 
 
@@ -420,7 +430,7 @@ def _write_book(
     path: Path,
     rows: Sequence[StoredChapter],
     ctx: Context,
-) -> BookSaved | None:
+) -> BookSaved | BookKept | None:
     store, source, novel_id = ctx.store, opened.source, opened.record.id
     urls = {row.key: row.url for row in rows}
     cleaned: dict[str, str] = {}
@@ -448,13 +458,7 @@ def _write_book(
     if remembered and own and record.book_fingerprint == print_:
         return BookSaved(path, count, total, path.stat().st_size, changed=False)
     if identity is not None and own and identity[1] > len(book.chapters):
-        ctx.on_event(
-            Warned(
-                f"{shown(path)} has {identity[1]} chapters and the new book has"
-                f" {len(book.chapters)}. The file was not replaced."
-            )
-        )
-        return None
+        return BookKept(path, identity[1], len(book.chapters))
     write_epub(book, path)
     if remembered:
         store.mark_written(novel_id, print_)
