@@ -186,6 +186,8 @@ def _hit(row: Tag, page_url: str) -> Hit | None:
         if _host(address) != _host(page_url):
             return None
         address = _canonical(address, page_url)
+        if urlsplit(address).path in ("", "/", urlsplit(page_url).path):
+            return None
     except (ValueError, FetchError):
         return None
     title = " ".join(str(link.get("title") or "").split()) or _text(link)

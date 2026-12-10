@@ -1398,6 +1398,53 @@ def test_parse_search_skips_a_row_that_is_not_a_hit(row):
 
 
 @pytest.mark.parametrize(
+    "href",
+    [
+        "",
+        "#top",
+        "?page=2",
+        "/search",
+        "/search?keyword=oil",
+        "search",
+        ".",
+        "/",
+        "https://novels.test",
+    ],
+)
+def test_parse_search_skips_a_row_link_to_the_result_page_or_the_site_root(href):
+    page = result_page(FIRST, title_row(href, "Lamp"), LAST)
+
+    assert parse_search(page, "https://novels.test/search?keyword=lamp") == GOOD_HITS
+
+
+@pytest.mark.parametrize("href", ["/search/", "/search.html"])
+def test_parse_search_keeps_a_row_link_whose_path_only_starts_like_the_result_page(
+    href,
+):
+    page = result_page(title_row(href, "Lamp"))
+
+    assert parse_search(page, "https://novels.test/search?keyword=lamp") == (
+        hit("Lamp", href),
+    )
+
+
+@pytest.mark.parametrize(
+    ("href", "hits"),
+    [
+        ("/shelf/search", ()),
+        ("search", ()),
+        ("/search", (hit("Lamp", "/search"),)),
+    ],
+)
+def test_parse_search_reads_the_path_of_the_result_page_of_a_base_with_a_path(
+    href, hits
+):
+    page = result_page(title_row(href, "Lamp"))
+
+    assert parse_search(page, "https://novels.test/shelf/search?keyword=lamp") == hits
+
+
+@pytest.mark.parametrize(
     ("page", "href", "address"),
     [
         (SEARCH_PAGE, "/x.html?page=2#top", "https://novels.test/x.html"),
