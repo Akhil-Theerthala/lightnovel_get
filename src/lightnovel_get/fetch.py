@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import fcntl
 import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, Decimal
+from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import urljoin, urlparse, urlsplit, urlunparse
 from urllib.robotparser import RobotFileParser
 
@@ -76,6 +79,10 @@ class LoginWallError(BlockedError):
 
 
 class RobotsError(BlockedError):
+    pass
+
+
+class HostBusyError(FetchError):
     pass
 
 
@@ -176,6 +183,7 @@ class Fetcher:
         *,
         clock: Callable[[], float] = time.monotonic,
         max_wait: float = 120.0,
+        lock_dir: Path | None = None,
         on_wait: Callable[[Waiting], None] | None = None,
     ) -> None:
         self._delay = delay
@@ -184,6 +192,8 @@ class Fetcher:
         self._sleep = sleep
         self._clock = clock
         self._max_wait = max_wait
+        self._lock_dir = lock_dir
+        self._locks: dict[str, BinaryIO] = {}
         self._on_wait = on_wait
         self._session = _Session()
         self._session.headers["User-Agent"] = f"{AGENT}/{__version__}"
@@ -205,9 +215,34 @@ class Fetcher:
     def content(self, url: str) -> bytes:
         return self._get(url).content
 
+    def close(self) -> None:
+        for file in self._locks.values():
+            file.close()
+        self._locks.clear()
+        self._session.close()
+
+    def _lock(self, address: _Address) -> None:
+        if self._lock_dir is None or address.host in self._locks:
+            return
+        path = self._lock_dir / f"{address.host}.lock"
+        try:
+            self._lock_dir.mkdir(parents=True, exist_ok=True)
+            file = path.open("ab")
+        except OSError as error:
+            reason = f"the lock file {path} cannot be opened: {error.strerror}"
+            raise FetchError(address.url, reason) from error
+        try:
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            file.close()
+            reason = f"a second lightnovel-get run uses {address.host} now"
+            raise HostBusyError(address.url, reason) from error
+        self._locks[address.host] = file
+
     def _get(self, url: str) -> requests.Response:
         address = _address(url)
         for hop in range(_MAX_REDIRECTS + 1):
+            self._lock(address)
             if not self._robots(address).can_fetch(AGENT, address.url):
                 raise RobotsError(address.url, "does not permit this address")
             response = self._answer(address)
@@ -267,6 +302,8 @@ class Fetcher:
             except (requests.RequestException, ValueError) as error:
                 reason = f"could not be read: {_describe(error)}"
                 raise RobotsError(url, reason) from error
+            except HostBusyError:
+                raise
             except FetchError as error:
                 raise RobotsError(url, f"could not be read: {error.reason}") from error
             if isinstance(decision, BlockedError):
@@ -299,6 +336,7 @@ class Fetcher:
         return self._paces[address.host]
 
     def _send(self, address: _Address) -> requests.Response:
+        self._lock(address)
         pace = self._pace(address)
         if pace.last_start is not None:
             wait = pace.last_start + pace.interval - self._clock()

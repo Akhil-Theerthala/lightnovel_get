@@ -23,6 +23,7 @@ from lightnovel_get.fetch import (
     BotCheckError,
     Fetcher,
     FetchError,
+    HostBusyError,
     LoginWallError,
     NotFoundError,
     Retry,
@@ -3009,3 +3010,131 @@ def test_only_white_space_at_the_two_ends_of_the_date_header_does_not_count(date
     headers = {"Retry-After": D60, "Date": date}
 
     assert classify(503, headers, PAGE, PAGE, "") == Retry(wait)
+
+
+ONE_PAGE = Reply(body=b"<p>page</p>")
+
+
+def test_a_second_fetcher_on_the_same_host_gets_host_busy(serve, tmp_path):
+    first_site, second_site = serve(ONE_PAGE), serve(ONE_PAGE)
+    locks = tmp_path / "locks"
+    first, _ = quiet_fetcher(lock_dir=locks)
+    second, _ = quiet_fetcher(lock_dir=locks)
+    try:
+        assert first.text(first_site.url + "/a") == "<p>page</p>"
+        for url in (first_site.url + "/b", second_site.url + "/c"):
+            with pytest.raises(HostBusyError) as raised:
+                second.text(url)
+            assert raised.value.url == url
+            assert (
+                raised.value.reason == "a second lightnovel-get run uses 127.0.0.1 now"
+            )
+    finally:
+        first.close()
+        second.close()
+
+    assert first_site.paths == ["/robots.txt", "/a"]
+    assert second_site.paths == []
+    assert sorted(entry.name for entry in locks.iterdir()) == ["127.0.0.1.lock"]
+
+
+def test_the_lock_is_free_after_close(serve, tmp_path):
+    site = serve(ONE_PAGE, ONE_PAGE)
+    locks = tmp_path / "missing" / "locks"
+    first, _ = quiet_fetcher(lock_dir=locks)
+    first.text(site.url + "/a")
+
+    first.close()
+    first.close()
+    second, _ = quiet_fetcher(lock_dir=locks)
+    try:
+        assert second.text(site.url + "/b") == "<p>page</p>"
+    finally:
+        second.close()
+
+    assert site.paths == ["/robots.txt", "/a", "/robots.txt", "/b"]
+
+
+def test_two_host_names_do_not_block_each_other(serve, tmp_path):
+    site = serve(ONE_PAGE, ONE_PAGE)
+    locks = tmp_path / "locks"
+    first, _ = quiet_fetcher(lock_dir=locks)
+    second, _ = quiet_fetcher(lock_dir=locks)
+    try:
+        first.text(site.url + "/a")
+        second.text(site.url.replace("127.0.0.1", "localhost") + "/b")
+    finally:
+        first.close()
+        second.close()
+
+    assert site.paths == ["/robots.txt", "/a", "/robots.txt", "/b"]
+    assert sorted(entry.name for entry in locks.iterdir()) == [
+        "127.0.0.1.lock",
+        "localhost.lock",
+    ]
+
+
+def test_a_fetcher_with_no_lock_dir_takes_no_lock(serve, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    site = serve(ONE_PAGE, ONE_PAGE)
+    first, _ = quiet_fetcher()
+    second, _ = quiet_fetcher()
+
+    first.text(site.url + "/a")
+    second.text(site.url + "/b")
+
+    assert site.paths == ["/robots.txt", "/a", "/robots.txt", "/b"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_redirect_to_a_busy_host_gets_host_busy(serve, tmp_path):
+    target = serve(ONE_PAGE)
+    other = target.url.replace("127.0.0.1", "localhost")
+    site = serve(Reply(status=302, headers={"Location": other + "/b"}))
+    locks = tmp_path / "locks"
+    holder, _ = quiet_fetcher(lock_dir=locks)
+    fetcher, _ = quiet_fetcher(lock_dir=locks)
+    try:
+        holder.text(other + "/a")
+        with pytest.raises(HostBusyError) as raised:
+            fetcher.text(site.url + "/start")
+    finally:
+        holder.close()
+        fetcher.close()
+
+    assert raised.value.url == other + "/b"
+    assert target.paths == ["/robots.txt", "/a"]
+    assert site.paths == ["/robots.txt", "/start"]
+
+
+def test_a_robots_redirect_to_a_busy_host_gets_host_busy(serve, tmp_path):
+    target = serve(ONE_PAGE)
+    other = target.url.replace("127.0.0.1", "localhost")
+    site = serve(robots=Reply(status=302, headers={"Location": other + "/robots.txt"}))
+    locks = tmp_path / "locks"
+    holder, _ = quiet_fetcher(lock_dir=locks)
+    fetcher, _ = quiet_fetcher(lock_dir=locks)
+    try:
+        holder.text(other + "/a")
+        with pytest.raises(HostBusyError):
+            fetcher.text(site.url + "/start")
+    finally:
+        holder.close()
+        fetcher.close()
+
+    assert target.paths == ["/robots.txt", "/a"]
+    assert site.paths == ["/robots.txt"]
+
+
+def test_a_lock_file_that_cannot_be_opened_is_a_fetch_error(serve, tmp_path):
+    site = serve(ONE_PAGE)
+    locks = tmp_path / "locks"
+    locks.write_text("a file, not a folder")
+    fetcher, _ = quiet_fetcher(lock_dir=locks)
+
+    with pytest.raises(FetchError) as raised:
+        fetcher.text(site.url + "/a")
+
+    assert type(raised.value) is FetchError
+    assert raised.value.reason.startswith(f"the lock file {locks}/127.0.0.1.lock ")
+    assert site.paths == []
