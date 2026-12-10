@@ -318,7 +318,7 @@ class ConsoleSink:
                 _say(self._err, text, style="yellow")
             case ListPage(page=page, pages=pages):
                 if self._progress is None:
-                    self._start("List pages", pages, 0)
+                    self._start("List pages", pages, 0, transient=True)
                 self._update(page - 1, "")
             case NovelReady():
                 self.finish()
@@ -374,7 +374,9 @@ class ConsoleSink:
         _say(self._out, f"{text} {chapters} to download{about}.")
         self._start("Chapters", ready.total, ready.stored)
 
-    def _start(self, label: str, total: int, done: int) -> None:
+    def _start(
+        self, label: str, total: int, done: int, *, transient: bool = False
+    ) -> None:
         self._progress = Progress(
             TextColumn(label),
             BarColumn(),
@@ -383,6 +385,7 @@ class ConsoleSink:
             TimeRemainingColumn(),
             TextColumn("{task.description}", markup=False),
             console=self._out,
+            transient=transient,
         )
         self._progress.add_task("", total=total, completed=done)
         self._progress.start()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import functools
 import io
 import re
@@ -20,7 +21,8 @@ from lightnovel_get.fetch import (
     NotFoundError,
     RobotsError,
 )
-from lightnovel_get.model import ChapterRef, Listed, Novel, Paged
+from lightnovel_get.model import Access, ChapterRef, Listed, Novel, Paged
+from lightnovel_get.sources import ParseError
 
 NOVEL_URL = "https://fake.test/dust-and-brass"
 
@@ -1409,3 +1411,427 @@ def test_printable_text_reaches_the_screen_unchanged(tmp_path, screen):
         f"Saved {tmp_path / 'Café [Brass] 夜灯 (1).epub'} (1 of 1 chapter, ",
     ):
         assert text in shown
+
+
+class ListSource(FakeSource):
+    def __init__(self, names: list[int | str], **options) -> None:
+        super().__init__(**options)
+        self.names = names
+        self.locked: set[int | str] = set()
+
+    def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
+        self.novel_requests.append(url)
+        return self._novel, Listed(tuple(self.named(name) for name in self.names))
+
+    def named(self, name: int | str) -> ChapterRef:
+        access = Access.LOCKED if name in self.locked else Access.FREE
+        return ChapterRef(
+            f"/dust-and-brass/{name}",
+            f"{self._novel.url}/{name}",
+            f"Gear {name}",
+            access,
+        )
+
+    def chapter(self, ref: ChapterRef) -> str:
+        name = ref.key.rsplit("/", 1)[1]
+        self.chapter_requests.append(int(name) if name.isdigit() else name)
+        failure = self._failures.get(int(name) if name.isdigit() else -1)
+        if failure is not None:
+            raise failure
+        return f"<p>The clock struck {name}.</p><p>raw</p>"
+
+
+def test_a_run_with_nothing_new_says_that_the_book_did_not_change(tmp_path, capsys):
+    run(FakeSource(count=3), NOVEL_URL, "-o", str(tmp_path))
+    book = tmp_path / "Dust and Brass.epub"
+    stamp, data = book.stat().st_mtime_ns, book.read_bytes()
+    capsys.readouterr()
+    source = FakeSource(count=3)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.chapter_requests == []
+    assert book.stat().st_mtime_ns == stamp and book.read_bytes() == data
+    output = capsys.readouterr()
+    assert output.out.splitlines()[-1] == (
+        "Dust and Brass: no new chapters. The book did not change."
+    )
+    assert output.err == ""
+
+
+def test_the_first_line_of_a_run_gives_the_count_and_the_time(tmp_path, capsys):
+    run(FakeSource(count=200), NOVEL_URL, "-c", "1-60", "-o", str(tmp_path))
+    first = capsys.readouterr().out
+    run(FakeSource(count=200), NOVEL_URL, "-c", "all", "-o", str(tmp_path))
+    second = capsys.readouterr().out
+    main(
+        [NOVEL_URL, "-c", "1", "-o", str(tmp_path / "one")],
+        make_sources=lambda fetcher: (FakeSource(count=200),),
+        home=tmp_path / "other-library",
+    )
+    third = capsys.readouterr().out
+
+    assert "Dust and Brass: 60 chapters to download (about 1 minute).\n" in first
+    assert (
+        "Dust and Brass (in your library): 140 of 200 chapters to download"
+        " (about 2 minutes).\n" in second
+    )
+    assert "Dust and Brass: 1 chapter to download.\n" in third
+
+
+def test_a_saved_line_shows_the_home_folder_as_a_tilde(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    run(FakeSource(count=2), NOVEL_URL, "-o", str(tmp_path / "books"))
+
+    assert (
+        capsys.readouterr()
+        .out.splitlines()[-1]
+        .startswith("Saved ~/books/Dust and Brass.epub (2 of 2 chapters, ")
+    )
+
+
+def test_locked_chapters_are_named_with_their_range(tmp_path, capsys):
+    source = ListSource(list(range(1, 8)))
+    source.locked.update({3, 4, 5, 7})
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.chapter_requests == [1, 2, 6]
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "4 chapters are locked on the site (3-5, 7). This tool does not get locked"
+        " chapters. A later run gets them when the site frees them."
+    )
+
+
+def chapter_texts(path: Path) -> list[str]:
+    book = epub.read_epub(str(path))
+    items = [book.get_item_with_id(item_id) for item_id, _ in book.spine]
+    return [
+        re.search(r"The clock struck (\w+)", item.get_content().decode()).group(1)
+        for item in items
+        if item.get_name().startswith("chapter-")
+    ]
+
+
+def test_inserted_chapters_are_named_and_go_in_their_place(tmp_path, capsys):
+    run(ListSource(list(range(1, 9))), NOVEL_URL, "-o", str(tmp_path))
+    capsys.readouterr()
+    source = ListSource([1, 2, 3, "a", "b", 4, 5, 6, "c", 7, 8])
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.chapter_requests == ["a", "b", "c"]
+    out = capsys.readouterr().out
+    assert (
+        "The site added 2 chapters before chapter 4. The book has them in the correct"
+        " place.\n" in out
+    )
+    assert (
+        "The site added 1 chapter before chapter 7. The book has it in the correct"
+        " place.\n" in out
+    )
+    assert "no longer on the site" not in out
+    book = tmp_path / "Dust and Brass.epub"
+    assert out.splitlines()[-1].startswith(f"Saved {book} (11 of 11 chapters, ")
+    assert chapter_texts(book) == [
+        "1",
+        "2",
+        "3",
+        "a",
+        "b",
+        "4",
+        "5",
+        "6",
+        "c",
+        "7",
+        "8",
+    ]
+
+
+def test_removed_chapters_are_named_and_keep_their_place(tmp_path, capsys):
+    run(ListSource(list(range(1, 6))), NOVEL_URL, "-o", str(tmp_path))
+    capsys.readouterr()
+
+    code = run(ListSource([1, 2, 5]), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "2 chapters are no longer on the site. The book keeps them.\n" in out
+    assert chapter_texts(tmp_path / "Dust and Brass.epub") == ["1", "2", "3", "4", "5"]
+
+
+def test_one_removed_chapter_is_named(tmp_path, capsys):
+    run(ListSource(list(range(1, 4))), NOVEL_URL, "-o", str(tmp_path))
+    capsys.readouterr()
+
+    run(ListSource([1, 3]), NOVEL_URL, "-o", str(tmp_path))
+
+    assert "1 chapter is no longer on the site. The book keeps it.\n" in (
+        capsys.readouterr().out
+    )
+
+
+def test_a_chapter_with_no_text_is_named_and_the_run_continues(tmp_path, capsys):
+    error = ParseError(f"{NOVEL_URL}/3", "the chapter content was not found")
+    source = FakeSource(count=4, failures={3: error})
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert source.chapter_requests == [1, 2, 3, 4]
+    output = capsys.readouterr()
+    assert output.err == (
+        "Chapter 3 has no text on the site. The book has a note in its place.\n"
+    )
+    assert output.out.splitlines()[-1].startswith(
+        f"Saved {tmp_path / 'Dust and Brass.epub'} (3 of 4 chapters, "
+    )
+
+
+def test_five_chapters_with_no_text_stop_with_the_layout_text(tmp_path, capsys):
+    failures = {n: ParseError(f"{NOVEL_URL}/{n}", "no text") for n in range(2, 7)}
+    source = FakeSource(count=8, failures=failures)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert source.chapter_requests == [1, 2, 3, 4, 5, 6]
+    err = capsys.readouterr().err
+    assert err.endswith(
+        "5 chapters in a row had no text. The page layout of fake.test has probably"
+        " changed, and this version of the tool cannot read it.\n"
+    )
+    assert "type the same command again" not in err
+
+
+def test_a_rerun_in_a_terminal_asks_no_chapters_question(
+    tmp_path, capsys, type_answers
+):
+    run(FakeSource(), NOVEL_URL, "-c", "1-3", "-o", str(tmp_path))
+    type_answers()
+    capsys.readouterr()
+    source = FakeSource()
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.chapter_requests == list(range(4, 13))
+    assert "Chapters to download:" not in capsys.readouterr().out
+
+
+def test_a_rerun_takes_the_remembered_selection(tmp_path, type_answers):
+    run(FakeSource(count=6), NOVEL_URL, "-c", "4-", "-o", str(tmp_path))
+    type_answers()
+    source = FakeSource(count=8)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.chapter_requests == [7, 8]
+    assert epub_files(tmp_path) == ["Dust and Brass (4-).epub"]
+
+
+def test_the_library_is_in_the_home_folder_of_the_command(tmp_path, home):
+    run(FakeSource(count=1), NOVEL_URL, "-o", str(tmp_path))
+
+    assert (home / "library.sqlite3").exists()
+    assert {entry.name for entry in home.iterdir()} <= {"library.sqlite3", "locks"}
+
+
+def test_a_library_that_cannot_be_opened_stops_before_any_request(
+    tmp_path, capsys, home
+):
+    home.parent.mkdir(parents=True, exist_ok=True)
+    home.write_text("a file, not a folder")
+    source = FakeSource()
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert source.novel_requests == []
+    err = capsys.readouterr().err
+    assert err.startswith(f"The library {home / 'library.sqlite3'} cannot be opened: ")
+    assert err.count("\n") == 1
+
+
+def test_a_store_error_in_the_middle_stops_and_writes_the_book(
+    tmp_path, capsys, monkeypatch
+):
+    from lightnovel_get.store import Store, StoreError
+
+    save_body = Store.save_body
+    error = StoreError(tmp_path / "l", f"The library {tmp_path / 'l'} cannot be used.")
+
+    def failing(self, novel_id, key, raw, now):
+        if key.endswith("/3"):
+            raise error
+        save_body(self, novel_id, key, raw, now)
+
+    monkeypatch.setattr(Store, "save_body", failing)
+    source = FakeSource(count=5)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert source.chapter_requests == [1, 2, 3]
+    output = capsys.readouterr()
+    assert output.err == f"The library {tmp_path / 'l'} cannot be used.\n"
+    assert output.out.splitlines()[-1].startswith(
+        f"Saved {tmp_path / 'Dust and Brass.epub'} (2 of 5 chapters, "
+    )
+
+
+def test_a_stored_text_that_does_not_agree_with_its_sha256_keeps_the_book(
+    tmp_path, capsys, home
+):
+    import sqlite3
+
+    run(FakeSource(count=2), NOVEL_URL, "-c", "1-2", "-o", str(tmp_path))
+    book = tmp_path / "Dust and Brass (1-2).epub"
+    before = book.read_bytes()
+    with sqlite3.connect(home / "library.sqlite3") as db:
+        db.execute("UPDATE chapter SET sha256 = 'x' WHERE key LIKE '%/1'")
+    db.close()
+    capsys.readouterr()
+
+    code = run(FakeSource(count=2), NOVEL_URL, "-c", "1-2", "-o", str(tmp_path))
+
+    assert code == 1
+    assert book.read_bytes() == before
+    assert capsys.readouterr().err == (
+        f"The library {home / 'library.sqlite3'} cannot be used. The text of chapter"
+        " /dust-and-brass/1 does not agree with its sha256.\n"
+    )
+
+
+def test_a_new_title_on_the_site_writes_the_book_at_the_new_path(tmp_path, capsys):
+    run(FakeSource(count=2), NOVEL_URL, "-o", str(tmp_path))
+    capsys.readouterr()
+    source = FakeSource(a_novel(title="Dust and Brass Hours"), count=2)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert epub_files(tmp_path) == ["Dust and Brass Hours.epub", "Dust and Brass.epub"]
+    old, new = tmp_path / "Dust and Brass.epub", tmp_path / "Dust and Brass Hours.epub"
+    assert capsys.readouterr().err == (
+        f"The book is now at {new}. The old file {old} stays.\n"
+    )
+
+
+def test_a_novel_that_a_second_process_forgets_stops_with_the_text(
+    tmp_path, capsys, home
+):
+    from lightnovel_get.store import Store
+
+    class ForgettingSource(FakeSource):
+        def chapter(self, ref: ChapterRef) -> str:
+            if ref.key.endswith("/3"):
+                other = Store.open(home)
+                try:
+                    (record,) = other.novels()
+                    other.forget(record.id)
+                finally:
+                    other.close()
+            return super().chapter(ref)
+
+    source = ForgettingSource(count=5)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert source.chapter_requests == [1, 2, 3]
+    assert epub_files(tmp_path) == []
+    assert capsys.readouterr().err == (
+        "The library has no chapter /dust-and-brass/3 of novel 1.\nNothing was saved.\n"
+    )
+
+
+def test_a_bot_check_after_stored_chapters_gives_the_stop_text_and_then_the_saved_line(
+    tmp_path, screen
+):
+    source = FakeSource(failures={3: BotCheckError(f"{NOVEL_URL}/3", "bot check")})
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    lines = re.sub(r"\x1b\[\?25[hl]", "", screen()).splitlines()
+    assert code == 1
+    assert lines[-2] == (
+        "Chapter 3 stopped the run. fake.test returned a bot check. "
+        "This tool does not go around bot checks. Try again later."
+    )
+    assert lines[-1].startswith(f"Saved {tmp_path / 'Dust and Brass.epub'} (2 of 12 ")
+
+
+def test_a_second_run_on_the_same_host_stops_with_exit_code_1(
+    tmp_path, serve, capsys, home
+):
+    server = serve(Reply(body=b"<p>One.</p>"))
+    holder = Fetcher(delay=0, lock_dir=home / "locks")
+    holder.text(server.url + "/held")
+    novel = a_novel(url=server.url + "/dust-and-brass")
+    argv = [NOVEL_URL, "-o", str(tmp_path), "--delay", "0"]
+    try:
+        code = main(argv, make_sources=lambda f: (NovelPageSource(novel, f),))
+    finally:
+        holder.close()
+
+    assert code == 1
+    assert server.paths == ["/robots.txt", "/held"]
+    assert capsys.readouterr().err == (
+        "A second lightnovel-get run uses 127.0.0.1 now. "
+        "Wait until it ends, then type the same command again.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("end", "failure"),
+    [
+        ("done", None),
+        ("stop", FetchError(f"{NOVEL_URL}/2", "HTTP 500")),
+        ("ctrl-c", KeyboardInterrupt()),
+        ("load", None),
+    ],
+)
+def test_the_host_lock_is_free_after_each_end_of_the_command(
+    tmp_path, serve, home, end, failure
+):
+    first = Reply(status=404) if end == "load" else Reply(body=b"<p>One.</p>")
+    server = serve(first, *[Reply(body=b"<p>One.</p>")] * 3)
+    novel = a_novel(url=server.url + "/dust-and-brass")
+
+    def sources(fetcher: Fetcher) -> tuple[FakeSource, ...]:
+        source = NovelPageSource(novel, fetcher)
+        source._failures = {} if failure is None else {2: failure}
+        return (source,)
+
+    argv = [NOVEL_URL, "-c", "1-3", "-o", str(tmp_path), "--delay", "0"]
+    main(argv, make_sources=sources)
+
+    lock = home / "locks" / "127.0.0.1.lock"
+    assert lock.exists()
+    with lock.open("ab") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("title", ["L" * 300, "灯" * 100])
+def test_a_long_title_in_a_terminal_gives_a_book_and_no_traceback(
+    tmp_path, capsys, type_answers, title
+):
+    type_answers("all")
+
+    code = run(
+        FakeSource(a_novel(title=title), count=2), NOVEL_URL, "-o", str(tmp_path)
+    )
+
+    assert code == 0
+    (name,) = epub_files(tmp_path)
+    assert name.endswith(".epub") and title.startswith(name.removesuffix(".epub"))
+    assert len(f".{name}.part".encode()) <= 255
+    output = capsys.readouterr()
+    assert "Traceback" not in output.out + output.err
+    assert output.err == ""
