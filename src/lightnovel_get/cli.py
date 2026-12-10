@@ -178,12 +178,15 @@ def _get(
     total = toc_total(opened.toc)
     out.print(_novel_panel(record.novel, total))
 
+    again = ""
     if selection is None:
         stored = any(row.state is State.DONE for row in ctx.store.chapters(record.id))
         if record.book_selection is not None:
             selection = record.book_selection
         elif interactive and not stored:
             selection = _ask_for_chapters(total, out, err)
+            if not selection.is_open:
+                again = f" with -c {selection.label().replace(' ', '')}"
         else:
             selection = ChapterSelection.parse("all")
     try:
@@ -204,7 +207,7 @@ def _get(
         return _usage_error(parser, err, f"--chapters: {error}")
     finally:
         sink.finish()
-    _report(result, sink, record.novel, path, out, err)
+    _report(result, sink, record.novel, path, again, out, err)
     return exit_code([result])
 
 
@@ -240,6 +243,7 @@ def _report(
     sink: ConsoleSink,
     novel: Novel,
     path: Path,
+    again: str,
     out: Console,
     err: Console,
 ) -> None:
@@ -310,7 +314,10 @@ def _report(
     other = (total or 0) - result.done - len(result.locked_positions)
     if hint and other > 0:
         chapters = "chapter" if other == 1 else "chapters"
-        _say(err, f"To get the other {other} {chapters}, type the same command again.")
+        _say(
+            err,
+            f"To get the other {other} {chapters}, type the same command again{again}.",
+        )
 
 
 class ConsoleSink:

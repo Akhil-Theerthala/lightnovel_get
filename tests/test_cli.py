@@ -4,6 +4,7 @@ import fcntl
 import functools
 import io
 import re
+import shlex
 from pathlib import Path
 
 import ebooklib
@@ -1652,6 +1653,70 @@ def test_five_chapters_with_no_text_stop_with_the_layout_text(tmp_path, capsys):
         "Chapter 6 has no text on the site.\n"
         "5 chapters in a row had no text. The page layout of fake.test has probably"
         " changed, and this version of the tool cannot read it.\n"
+    )
+
+
+def a_503(number: int) -> FetchError:
+    return FetchError(f"{NOVEL_URL}/{number}", "HTTP 503 (after 4 attempts)")
+
+
+@pytest.mark.parametrize(
+    ("answer", "stop", "hint", "rerun"),
+    [
+        (
+            "1-5",
+            3,
+            "the other 3 chapters, type the same command again with -c 1-5.",
+            [3, 4, 5],
+        ),
+        (
+            "-4",
+            3,
+            "the other 2 chapters, type the same command again with -c 1-4.",
+            [3, 4],
+        ),
+        (
+            "2, 4-5",
+            4,
+            "the other 2 chapters, type the same command again with -c 2,4-5.",
+            [4, 5],
+        ),
+    ],
+)
+def test_a_closed_answer_to_the_question_gives_a_hint_with_the_selection(
+    tmp_path, capsys, type_answers, answer, stop, hint, rerun
+):
+    type_answers(answer)
+    source = FakeSource(count=8, failures={stop: a_503(stop)})
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert last == f"To get {hint}"
+    words = shlex.split(last.removeprefix("To get ").split(" again with ")[1][:-1])
+    files = epub_files(tmp_path)
+    type_answers()
+    source = FakeSource(count=8)
+
+    code = run(source, NOVEL_URL, *words, "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.chapter_requests == rerun
+    assert epub_files(tmp_path) == files
+
+
+def test_an_open_answer_to_the_question_keeps_the_plain_hint(
+    tmp_path, capsys, type_answers
+):
+    type_answers("3-")
+    source = FakeSource(count=8, failures={5: a_503(5)})
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "To get the other 4 chapters, type the same command again."
     )
 
 
