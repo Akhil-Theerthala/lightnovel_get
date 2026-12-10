@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 import unicodedata
 import zlib
 from collections.abc import Iterator, Mapping
@@ -50,6 +51,8 @@ _NOVEL = (
     "SELECT id, source, url, title, info, total, cover_url, book_path,"
     " book_selection, book_fingerprint, checked_at FROM novel"
 )
+_clock = time.monotonic
+_pause = time.sleep
 
 
 def default_home() -> Path:
@@ -140,7 +143,19 @@ class Store:
                     for statement in _SCHEMA:
                         self._db.execute(statement)
                     self._db.execute(f"PRAGMA user_version = {VERSION}")
-            self._db.execute("PRAGMA journal_mode = WAL")
+            # For a file that is not yet in WAL mode, SQLite reports the write lock
+            # of a different connection at once at this statement, and busy_timeout
+            # does not wait there.
+            start = _clock()
+            while True:
+                try:
+                    self._db.execute("PRAGMA journal_mode = WAL")
+                    break
+                except sqlite3.Error as error:
+                    code = getattr(error, "sqlite_errorcode", None)
+                    if code != sqlite3.SQLITE_BUSY or _clock() - start >= 5:
+                        raise
+                _pause(0.05)
             self._db.execute("PRAGMA synchronous = FULL")
             self._db.execute("PRAGMA foreign_keys = ON")
 

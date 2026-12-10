@@ -11,7 +11,7 @@ import sys
 import time
 import warnings
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import lightnovel_get.store as store_module
 from lightnovel_get.model import (
     Access,
     ChapterRef,
@@ -1701,6 +1702,222 @@ def test_a_damaged_file_is_refused_and_kept(home):
             damaged.close()
 
     assert path.read_bytes() == bytes(content)
+
+
+WAL = "PRAGMA journal_mode = WAL"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.pauses: list[float] = []
+
+    def read(self) -> float:
+        return self.now
+
+    def pause(self, seconds: float) -> None:
+        self.pauses.append(seconds)
+        assert len(self.pauses) <= 1000, "the open paused 1000 times"
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    fake = Clock()
+    monkeypatch.setattr(store_module, "_clock", fake.read)
+    monkeypatch.setattr(store_module, "_pause", fake.pause)
+    return fake
+
+
+class LockAtModeChange:
+    def __init__(
+        self,
+        home: Path,
+        clock: Clock,
+        held: Callable[[int], bool],
+        cost: float = 0.0,
+        raised: sqlite3.Error | None = None,
+    ) -> None:
+        self.path = home / "library.sqlite3"
+        self.clock = clock
+        self.held = held
+        self.cost = cost
+        self.raised = raised
+        self.attempts = 0
+        self.errors: list[sqlite3.Error] = []
+        self.connections: list[sqlite3.Connection] = []
+        self.other: sqlite3.Connection | None = None
+
+    def open(self, monkeypatch: pytest.MonkeyPatch) -> Store:
+        real_connect = sqlite3.connect
+        lock = self
+
+        class Watched(sqlite3.Connection):
+            def execute(self, sql, *args):
+                if sql != WAL:
+                    return super().execute(sql, *args)
+                return lock.attempt(real_connect, self, sql, *args)
+
+        def connect_watched(path, **options):
+            db = real_connect(path, factory=Watched, **options)
+            self.connections.append(db)
+            return db
+
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(sqlite3, "connect", connect_watched)
+                return Store.open(self.path.parent)
+        finally:
+            if self.other is not None:
+                self.other.close()
+
+    def attempt(self, real_connect, db, sql, *args):
+        self.attempts += 1
+        assert self.attempts <= 1000, "the open sent the mode statement 1000 times"
+        if self.raised is not None:
+            raise self.raised
+        hold = self.held(self.attempts)
+        if hold:
+            if self.other is None:
+                self.other = real_connect(self.path, autocommit=True)
+            self.other.execute("BEGIN IMMEDIATE")
+        try:
+            return sqlite3.Connection.execute(db, sql, *args)
+        except sqlite3.Error as error:
+            self.errors.append(error)
+            self.clock.now += self.cost
+            raise
+        finally:
+            if hold:
+                self.other.execute("COMMIT")
+
+
+def test_an_open_waits_for_a_write_lock_at_the_change_to_wal_mode(
+    home, clock, monkeypatch
+):
+    lock = LockAtModeChange(home, clock, held=lambda attempt: attempt == 1)
+
+    lock.open(monkeypatch).close()
+
+    assert [error.sqlite_errorname for error in lock.errors] == ["SQLITE_BUSY"]
+    assert lock.attempts == 2
+    assert clock.pauses == [0.05]
+    with connect(home) as db:
+        assert db.execute("PRAGMA journal_mode").fetchall() == [("wal",)]
+        assert db.execute("PRAGMA user_version").fetchall() == [(1,)]
+
+
+def test_an_open_stops_waiting_for_a_write_lock_at_the_change_to_wal_mode_after_5_s(
+    home, clock, monkeypatch
+):
+    lock = LockAtModeChange(home, clock, held=lambda attempt: True)
+
+    with pytest.raises(StoreError) as caught:
+        lock.open(monkeypatch)
+
+    path = home / "library.sqlite3"
+    assert str(caught.value) == (
+        f"The library {path} cannot be used. SQLite says: database is locked."
+    )
+    assert caught.value.__cause__ is lock.errors[-1]
+    assert lock.errors[-1].sqlite_errorname == "SQLITE_BUSY"
+    assert 100 <= len(clock.pauses) <= 102
+    assert set(clock.pauses) == {0.05}
+    assert lock.attempts == len(clock.pauses) + 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        lock.connections[0].execute("SELECT 1")
+
+
+def test_an_open_gets_the_change_to_wal_mode_shortly_before_the_5_s_end(
+    home, clock, monkeypatch
+):
+    lock = LockAtModeChange(home, clock, held=lambda attempt: attempt <= 98)
+
+    lock.open(monkeypatch).close()
+
+    assert clock.pauses == [0.05] * 98
+    assert lock.attempts == 99
+    with connect(home) as db:
+        assert db.execute("PRAGMA journal_mode").fetchall() == [("wal",)]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write each file")
+def test_a_read_only_file_that_is_not_in_wal_mode_is_refused_with_no_wait(
+    home, clock, monkeypatch
+):
+    Store.open(home).close()
+    path = home / "library.sqlite3"
+    db = sqlite3.connect(path, autocommit=True)
+    assert db.execute("PRAGMA journal_mode = DELETE").fetchall() == [("delete",)]
+    db.close()
+    path.chmod(0o444)
+    lock = LockAtModeChange(home, clock, held=lambda attempt: False)
+
+    try:
+        with pytest.raises(StoreError) as caught:
+            lock.open(monkeypatch)
+    finally:
+        path.chmod(0o644)
+
+    assert str(caught.value) == (
+        f"The library {path} cannot be used."
+        " SQLite says: attempt to write a readonly database."
+    )
+    assert caught.value.__cause__.sqlite_errorname == "SQLITE_READONLY"
+    assert lock.attempts == 1
+    assert clock.pauses == []
+
+
+def test_an_error_with_no_sqlite_code_at_the_change_to_wal_mode_does_not_wait(
+    home, clock, monkeypatch
+):
+    error = sqlite3.OperationalError("database is locked")
+    assert not hasattr(error, "sqlite_errorcode")
+    lock = LockAtModeChange(home, clock, held=lambda attempt: False, raised=error)
+
+    with pytest.raises(StoreError) as caught:
+        lock.open(monkeypatch)
+
+    path = home / "library.sqlite3"
+    assert str(caught.value) == (
+        f"The library {path} cannot be used. SQLite says: database is locked."
+    )
+    assert caught.value.__cause__ is error
+    assert lock.attempts == 1
+    assert clock.pauses == []
+
+
+@pytest.mark.parametrize("in_wal_mode", [False, True], ids=["new", "in WAL mode"])
+def test_an_open_with_no_lock_conflict_sends_the_mode_statement_once(
+    home, clock, monkeypatch, in_wal_mode
+):
+    if in_wal_mode:
+        Store.open(home).close()
+    lock = LockAtModeChange(home, clock, held=lambda attempt: in_wal_mode)
+
+    lock.open(monkeypatch).close()
+
+    assert lock.errors == []
+    assert lock.attempts == 1
+    assert clock.pauses == []
+
+
+def test_an_attempt_that_takes_the_5_s_ends_the_wait_at_the_change_to_wal_mode(
+    home, clock, monkeypatch
+):
+    lock = LockAtModeChange(home, clock, held=lambda attempt: True, cost=6.0)
+
+    with pytest.raises(StoreError, match="database is locked") as caught:
+        lock.open(monkeypatch)
+
+    assert caught.value.__cause__ is lock.errors[0]
+    assert lock.attempts == 1
+    assert clock.pauses == []
+
+
+def test_the_wait_reads_the_monotonic_clock_and_sleeps():
+    assert store_module._clock is time.monotonic
+    assert store_module._pause is time.sleep
 
 
 CHILD_WRITER = """
