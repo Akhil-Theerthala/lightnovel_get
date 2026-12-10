@@ -245,7 +245,6 @@ def search_rows(lantern_latest: str = chapter_title(120)) -> tuple[SearchRow, ..
 
 
 def search_page(query: str, lantern_latest: str = chapter_title(120)) -> str:
-    """The rule of this invented search: the title holds the query, case ignored."""
     wanted = query.strip().lower()
     return results_page(
         [
@@ -257,7 +256,6 @@ def search_page(query: str, lantern_latest: str = chapter_title(120)) -> str:
 
 
 def results_page(rows: Sequence[SearchRow]) -> str:
-    """A result page with an element outside the result rows for each selector that is too wide."""
     return f"""<!DOCTYPE html>
 <html><head><title>Search</title></head><body>
 <div class="navbar">

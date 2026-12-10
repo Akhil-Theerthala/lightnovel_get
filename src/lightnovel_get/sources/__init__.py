@@ -23,7 +23,10 @@ class ParseError(SourceError):
 
 @dataclass(frozen=True)
 class Hit:
-    """One result row of a search, with the texts as the site gives them."""
+    """One result row of a search.
+
+    The texts are as the site gives them, with each run of white space as one space.
+    """
 
     title: str
     url: str
@@ -59,7 +62,7 @@ class Source(Protocol):
 @runtime_checkable
 class Searchable(Protocol):
     def search(self, query: str) -> Sequence[Hit]:
-        """Send one search request for the query. Raises FetchError."""
+        """Fetch at most one search page for the query. Raises FetchError."""
         ...
 
 

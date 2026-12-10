@@ -1564,7 +1564,7 @@ def test_hit_has_the_fields_of_the_contract_in_their_order():
         latest="",
     )
     with pytest.raises(AttributeError):
-        found.title = "Another Title"  # type: ignore[misc]
+        found.title = "Another Title"
 
 
 def test_parse_search_reads_only_the_result_rows_of_the_container():

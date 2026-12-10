@@ -10,7 +10,6 @@ _ARTICLES = ("the", "a", "an")
 
 
 def norm(text: str) -> str:
-    """The text rule of the library: lower case, punctuation and symbols as spaces, no leading article."""
     words = "".join(
         " " if unicodedata.category(char).startswith(("P", "S")) else char
         for char in text.lower()
@@ -22,7 +21,6 @@ def norm(text: str) -> str:
 
 def rank(query: str, hits: Sequence[Hit]) -> list[Hit]:
     wanted = norm(query)
-    # sorted is stable, also with reverse, so hits with an equal score keep their order.
     return sorted(
         hits,
         key=lambda hit: SequenceMatcher(None, wanted, norm(hit.title)).ratio(),

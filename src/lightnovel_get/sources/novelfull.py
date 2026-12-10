@@ -98,7 +98,6 @@ class NovelfullSource:
         query = query.strip()
         if not query:
             return ()
-        # A lone surrogate, from a byte of the command line that is not UTF-8, becomes "?".
         keyword = urlencode({"keyword": query}, errors="replace")
         url = f"{self._base_url}/search?{keyword}"
         return parse_search(self._fetcher.text(url), url)
@@ -208,7 +207,6 @@ def _row_text(row: Tag, selector: str) -> str:
 
 
 def _canonical(url: str, site: str) -> str:
-    """The address with no query and no fragment, on the scheme, host and port of the site."""
     typed = urlsplit(url)._replace(query="", fragment="")
     # Raises the FetchError of the fetch client for an address that it refuses.
     same_origin(typed.geturl(), site)
