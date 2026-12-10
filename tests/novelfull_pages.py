@@ -270,7 +270,7 @@ def results_page(rows: Sequence[SearchRow]) -> str:
 </div>
 <div class="list list-side">
   <div class="row">
-    <h3 class="truyen-title"><a href="/a-novel-of-the-week.html" title="A Novel of the Week">A Novel of the Week</a></h3>
+    <h3 class="truyen-title"><a class="truyen-title" href="/a-novel-of-the-week.html" title="A Novel of the Week">A Novel of the Week</a></h3>
     <span class="author">Side Author</span><span class="chapter-text">Chapter 7</span>
   </div>
 </div>

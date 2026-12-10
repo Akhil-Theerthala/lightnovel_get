@@ -1387,7 +1387,7 @@ def test_parse_search_of_a_page_with_no_result_is_empty(html):
         title_row("ftp://novels.test/bad.html", "Not HTTP"),
         title_row("https://user:pw@novels.test/bad.html", "With A User"),
         title_row("https://other.test/bad.html", "Other Host"),
-        title_row("https://novels.test.evil.example/bad.html", "Longer Host"),
+        title_row("https://novels.test.evil.test/bad.html", "Longer Host"),
         title_row("mailto:keeper@novels.test", "Mail"),
         '<h3 class="truyen-title"><a href="/no-title.html" title=""> </a></h3>',
         '<h3 class="truyen-title"><a href="/no-title.html" title=" \t"><span>\n</span></a></h3>',
@@ -1583,3 +1583,16 @@ def test_parse_search_reads_only_the_result_rows_of_the_container():
     )
 
     assert parse_search(page, SEARCH_PAGE) == GOOD_HITS
+
+
+def test_parse_search_keeps_each_hit_of_a_long_page_in_page_order():
+    rows = [
+        pages.SearchRow(f"Invented Title {n}", f"/invented-{n}.html")
+        for n in range(1, 26)
+    ]
+
+    hits = parse_search(pages.results_page(rows), SEARCH_PAGE)
+
+    assert [found.url for found in hits] == [
+        f"https://novels.test/invented-{n}.html" for n in range(1, 26)
+    ]
