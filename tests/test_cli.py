@@ -978,7 +978,12 @@ def test_the_book_holds_the_novel_facts_and_the_chapter_text(tmp_path):
     assert "<h1>Chapter 3: Gear 3</h1>" in third
     assert "<p>The clock struck 3.</p>" in third
     assert "raw" not in third
-    assert source.cleaned[:2] == [f"{NOVEL_URL}/2", f"{NOVEL_URL}/3"]
+    assert source.cleaned == [
+        f"{NOVEL_URL}/2",
+        f"{NOVEL_URL}/3",
+        f"{NOVEL_URL}/2",
+        f"{NOVEL_URL}/3",
+    ]
 
 
 def test_terminal_prompts_for_the_novel_and_the_chapters(
@@ -1052,19 +1057,25 @@ def test_terminal_overwrites_after_a_yes(tmp_path, type_answers):
 
 
 class PagedSource(FakeSource):
-    PAGE_SIZE = 5
-    PAGE_COUNT = 3
-
-    def __init__(self, *, page_failure: BaseException | None = None) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        *,
+        page_failure: BaseException | None = None,
+        page_size: int = 5,
+        failures: dict[int, BaseException] | None = None,
+        count: int = 12,
+    ) -> None:
+        super().__init__(failures=failures, count=count)
         self._page_failure = page_failure
+        self._page_size = page_size
         self.events: list[str] = []
 
     def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
         novel, listed = super().novel(url)
         assert isinstance(listed, Listed)
         refs = listed.refs
-        size, count = self.PAGE_SIZE, self.PAGE_COUNT
+        size = self._page_size
+        count = (len(refs) - 1) // size + 1
         last = refs[(count - 1) * size :]
         return novel, Paged(size, count, refs[:size], last, self.read_page)
 
@@ -1072,8 +1083,8 @@ class PagedSource(FakeSource):
         self.events.append(f"page {page}")
         if self._page_failure is not None:
             raise self._page_failure
-        first = (page - 1) * self.PAGE_SIZE + 1
-        return tuple(self.ref(n) for n in range(first, first + self.PAGE_SIZE))
+        first = (page - 1) * self._page_size + 1
+        return tuple(self.ref(n) for n in range(first, first + self._page_size))
 
     def chapter(self, ref: ChapterRef) -> str:
         raw = super().chapter(ref)
@@ -2789,4 +2800,190 @@ def test_a_new_output_with_no_old_file_says_nothing_of_a_move(tmp_path, capsys):
     assert output.err == ""
     assert output.out.splitlines()[-1].startswith(
         f"Saved {tmp_path / 'b' / 'Dust and Brass.epub'} (2 of 2 chapters, "
+    )
+
+
+def test_a_novel_that_a_second_process_forgets_keeps_the_book_of_an_earlier_run(
+    tmp_path, capsys, home
+):
+    from lightnovel_get.store import Store
+
+    class ForgettingSource(FakeSource):
+        def chapter(self, ref: ChapterRef) -> str:
+            if ref.key.endswith("/5"):
+                other = Store.open(home)
+                try:
+                    (record,) = other.novels()
+                    other.forget(record.id)
+                finally:
+                    other.close()
+            return super().chapter(ref)
+
+    run(FakeSource(count=4), NOVEL_URL, "-o", str(tmp_path))
+    book = tmp_path / "Dust and Brass.epub"
+    before = book.read_bytes()
+    capsys.readouterr()
+
+    code = run(ForgettingSource(count=5), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert epub_files(tmp_path) == [book.name]
+    assert book.read_bytes() == before
+    assert capsys.readouterr().err == (
+        "The library has no chapter /dust-and-brass/5 of novel 1.\nNothing was saved.\n"
+    )
+
+
+def test_the_hint_after_ctrl_c_does_not_count_a_locked_chapter(tmp_path, capsys):
+    source = ListSource(list(range(1, 7)), failures={4: KeyboardInterrupt()})
+    source.locked.add(6)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 130
+    assert capsys.readouterr().err == (
+        "Stopped. 3 of 6 chapters are stored on this computer.\n"
+        "To get the other 2 chapters, type the same command again.\n"
+    )
+
+
+def test_a_chapter_with_no_text_in_an_open_part_on_the_last_list_page_is_named(
+    tmp_path, capsys
+):
+    error = ParseError(f"{NOVEL_URL}/110", "no text")
+    source = PagedSource(page_size=50, count=120, failures={110: error})
+
+    code = run(source, NOVEL_URL, "-c", "101-", "-o", str(tmp_path))
+
+    assert code == 1
+    assert [event for event in source.events if event.startswith("page")] == []
+    assert capsys.readouterr().err == (
+        "Chapter 110 has no text on the site. The book has a note in its place.\n"
+    )
+
+
+def test_a_locked_chapter_is_named_by_its_position_after_an_insert(tmp_path, capsys):
+    run(ListSource(list(range(1, 7))), NOVEL_URL, "-c", "1-3", "-o", str(tmp_path))
+    capsys.readouterr()
+    source = ListSource(["new", 1, 2, 3, 4, 5, 6])
+    source.locked.add(5)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert masked(capsys.readouterr().out) == panel(7) + (
+        "The site added 1 chapter before chapter 1. The book has it in the correct"
+        " place.\n"
+        "Dust and Brass (in your library): 3 of 7 chapters to download.\n"
+        "Chapters BAR 6/7 T T Gear 6\n"
+        f"Saved {tmp_path / 'Dust and Brass.epub'} (6 of 7 chapters, SIZE)\n"
+        "1 chapter is locked on the site (6). This tool does not get locked chapters."
+        " A later run gets them when the site frees them.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("delay", "count", "line"),
+    [
+        ("0", 120, "Dust and Brass: 120 chapters to download (about 1 minute).\n"),
+        ("3", 60, "Dust and Brass: 60 chapters to download (about 3 minutes).\n"),
+    ],
+)
+def test_the_time_of_the_first_line_follows_the_delay(
+    tmp_path, capsys, delay, count, line
+):
+    code = run(
+        FakeSource(count=count), NOVEL_URL, "--delay", delay, "-o", str(tmp_path)
+    )
+
+    assert code == 0
+    assert masked(capsys.readouterr().out) == panel(count) + line + (
+        f"Chapters BAR {count}/{count} T T Chapter {count}: Gear {count}\n"
+        f"Saved {tmp_path / 'Dust and Brass.epub'} ({count} of {count} chapters, SIZE)\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "sleeps"), [([], [1.0, 1.0]), (["--delay", "2.5"], [2.5, 2.5])]
+)
+def test_the_command_waits_the_delay_between_two_requests_to_a_host(
+    tmp_path, serve, monkeypatch, argv, sleeps
+):
+    waits: list[float] = []
+
+    def paced(**options) -> Fetcher:
+        return Fetcher(**options, sleep=waits.append, clock=lambda: 100.0)
+
+    monkeypatch.setattr("lightnovel_get.cli.Fetcher", paced)
+    server = serve(Reply(body=b"<p>One.</p>"), Reply(body=b"<p>Two.</p>"))
+    novel = a_novel(url=server.url + "/dust-and-brass")
+
+    code = main(
+        [NOVEL_URL, "-c", "1-2", "-o", str(tmp_path), *argv],
+        make_sources=lambda fetcher: (FetchingSource(novel, fetcher),),
+    )
+
+    assert code == 0
+    assert server.paths == ["/robots.txt", "/dust-and-brass/1", "/dust-and-brass/2"]
+    assert waits == sleeps
+
+
+def test_a_path_in_the_text_for_a_book_that_was_not_written_shows_a_replacement(
+    tmp_path, screen, monkeypatch
+):
+    monkeypatch.setattr("lightnovel_get.run.write_epub", no_space)
+    folder = tmp_path / ("out" + MARK)
+
+    code = run(FakeSource(count=2), NOVEL_URL, "-o", str(folder))
+
+    shown = screen()
+    assert code == 1
+    assert no_raw_mark(shown)
+    assert (
+        f"The file {tmp_path}/out{REPLACED}/Dust and Brass.epub was not written:"
+        " [Errno 28] No space left on device\n" in shown
+    )
+
+
+def test_a_chapter_key_in_the_text_of_the_library_shows_a_replacement(
+    tmp_path, screen, home
+):
+    from lightnovel_get.store import Store
+
+    class ForgettingSource(ListSource):
+        def chapter(self, ref: ChapterRef) -> str:
+            if ref.key.endswith(MARK):
+                other = Store.open(home)
+                try:
+                    (record,) = other.novels()
+                    other.forget(record.id)
+                finally:
+                    other.close()
+            return super().chapter(ref)
+
+    code = run(ForgettingSource([1, "3" + MARK]), NOVEL_URL, "-o", str(tmp_path))
+
+    shown = screen()
+    assert code == 1
+    assert no_raw_mark(shown)
+    assert (
+        f"The library has no chapter /dust-and-brass/3{REPLACED} of novel 1.\n" in shown
+    )
+
+
+def test_a_cover_address_in_the_warning_for_a_file_that_is_no_image_shows_a_replacement(
+    tmp_path, serve, screen
+):
+    server = serve(Reply(body=b"not an image"))
+    cover = server.url + "/covers/" + MARK + ".png"
+    source = FakeSource(a_novel(cover_url=cover), count=1)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path), "--delay", "0")
+
+    shown = screen()
+    assert code == 0
+    assert no_raw_mark(shown)
+    assert (
+        f"Warning: the book will have no cover. The file {server.url}/covers/"
+        f"{REPLACED}.png is not a JPEG, PNG, GIF or WebP image.\n" in shown
     )
