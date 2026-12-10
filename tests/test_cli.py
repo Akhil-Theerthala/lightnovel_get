@@ -3107,6 +3107,28 @@ def test_the_kept_file_line_after_a_full_run_is_the_last_line_on_a_line_of_its_o
     )
 
 
+def test_the_locked_chapters_line_after_a_full_run_comes_after_the_kept_file_line(
+    tmp_path, capsys, monkeypatch
+):
+    book = kept_book(tmp_path, tmp_path, FakeSource(count=5))
+    before = book.read_bytes()
+    terminal = one_terminal(monkeypatch, 200)
+    source = ListSource(list(range(1, 6)))
+    source.locked.add(5)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert book.read_bytes() == before
+    assert masked(final_screen(terminal.getvalue())) == panel(5) + (
+        "Dust and Brass: 4 chapters to download.\n"
+        "Chapters BAR 4/5 T T Gear 4\n"
+        f"{book} has 5 chapters and the new book has 4. The file was not replaced.\n"
+        "1 chapter is locked on the site (5). This tool does not get locked"
+        " chapters. A later run gets them when the site frees them.\n"
+    )
+
+
 def test_the_kept_file_line_after_a_stop_in_the_list_pages_is_on_a_line_of_its_own(
     tmp_path, capsys, monkeypatch
 ):
