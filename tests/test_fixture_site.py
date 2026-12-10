@@ -260,3 +260,40 @@ def test_the_launcher_stops_with_code_2_before_the_command_when_no_home_is_given
 def test_a_test_has_a_home_folder_under_its_tmp_path(tmp_path):
     assert Path.home().is_relative_to(tmp_path)
     assert not Path.home().exists()
+
+
+def test_insert_before_flag_puts_a_new_chapter_at_each_position(start_site):
+    server = start_site("--chapters", "60", "--insert-before", "40")
+    twice = start_site(
+        "--chapters", "60", "--insert-before", "40", "--insert-before", "41"
+    )
+
+    def links(site: FixtureServer) -> list[tuple[str, str]]:
+        found = []
+        for path in (f"/{SLUG}.html", f"/{SLUG}.html?page=2"):
+            page = BeautifulSoup(get(site, path).text, "lxml")
+            found += [
+                (str(link["href"]), str(link["title"]))
+                for link in page.select("ul.list-chapter a")
+            ]
+        return found
+
+    one = links(server)
+    assert len(one) == 61
+    assert one[38] == (chapter_path(39), chapter_title(39))
+    new_path, new_title = one[39]
+    assert one[40] == (chapter_path(40), chapter_title(40))
+    assert one[60] == (chapter_path(60), chapter_title(60))
+    assert new_path not in {chapter_path(n) for n in range(1, 61)}
+    assert new_title not in {chapter_title(n) for n in range(1, 61)}
+    page = get(server, new_path)
+    text = BeautifulSoup(page.text, "lxml").select_one("#chapter-content")
+    assert page.status_code == 200 and text is not None
+    assert "shelf 40" in text.get_text()
+
+    two = links(twice)
+    assert len(two) == 62
+    assert two[39][0] == new_path
+    assert two[40] == (chapter_path(40), chapter_title(40))
+    assert two[41][0] not in {new_path, *(chapter_path(n) for n in range(1, 61))}
+    assert two[42] == (chapter_path(41), chapter_title(41))

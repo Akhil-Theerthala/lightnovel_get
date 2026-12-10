@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from html import escape
 
 BASE = "https://novels.test"
@@ -22,6 +23,14 @@ def chapter_url(number: int) -> str:
     return BASE + chapter_path(number)
 
 
+def inserted_path(position: int) -> str:
+    return f"/{SLUG}/new-before-{position}.html"
+
+
+def inserted_title(position: int) -> str:
+    return f"A Lamp Relit before Shelf {position}"
+
+
 def list_url(page: int) -> str:
     return NOVEL_URL if page == 1 else f"{NOVEL_URL}?page={page}"
 
@@ -37,10 +46,12 @@ def novel_page(
     description: str = "<p>Odalys keeps the lamps of a library that has no doors.</p>"
     "<p>Each lamp holds one book. One night a lamp goes dark.</p>",
     cover: str = '<img src="/uploads/thumbs/lantern-archivist.jpg" alt="The Lantern Archivist">',
+    links: Sequence[tuple[str, str]] | None = None,
 ) -> str:
-    """One page of the novel address with chapters first..last in the chapter list."""
-    numbers = list(range(first, last + 1))
-    middle = (len(numbers) + 1) // 2
+    """One page of the novel address with chapters first..last, or with the given links, in the chapter list."""
+    if links is None:
+        links = [(chapter_path(n), chapter_title(n)) for n in range(first, last + 1)]
+    middle = (len(links) + 1) // 2
     return f"""<!DOCTYPE html>
 <html><head><title>{escape(title)}</title></head><body>
 <div class="col-xs-12 col-info-desc">
@@ -68,8 +79,8 @@ def novel_page(
 <div id="list-chapter">
   <div class="title-list"><h2>Chapter List</h2></div>
   <div class="row">
-    <div class="col-xs-12 col-sm-6 col-md-6">{_chapter_list(numbers[:middle])}</div>
-    <div class="col-xs-12 col-sm-6 col-md-6">{_chapter_list(numbers[middle:])}</div>
+    <div class="col-xs-12 col-sm-6 col-md-6">{_chapter_list(links[:middle])}</div>
+    <div class="col-xs-12 col-sm-6 col-md-6">{_chapter_list(links[middle:])}</div>
   </div>
   <input id="total-page" type="hidden" value="2">
   {_pagination(page, last_page)}
@@ -121,15 +132,29 @@ def chapter_page(paragraphs: list[str], *, content_id: str = "chapter-content") 
 </body></html>"""
 
 
-def site(chapter_count: int) -> dict[str, str]:
-    """Every page of an invented novel with chapter_count chapters, keyed by address."""
-    last_page = (chapter_count - 1) // PAGE_SIZE + 1
+def site(chapter_count: int, insert_before: Sequence[int] = ()) -> dict[str, str]:
+    """Every page of an invented novel with chapter_count chapters, keyed by address.
+
+    Each position in insert_before gets one new chapter before the chapter at that
+    position of the list with no insert.
+    """
+    links: list[tuple[str, str]] = []
+    for number in range(1, chapter_count + 2):
+        links += [
+            (inserted_path(number), inserted_title(number))
+            for position in insert_before
+            if position == number
+        ]
+        if number <= chapter_count:
+            links.append((chapter_path(number), chapter_title(number)))
+    last_page = (len(links) - 1) // PAGE_SIZE + 1
     pages = {
         list_url(page): novel_page(
-            first=(page - 1) * PAGE_SIZE + 1,
-            last=min(page * PAGE_SIZE, chapter_count),
+            first=0,
+            last=0,
             page=page,
             last_page=last_page,
+            links=links[(page - 1) * PAGE_SIZE : page * PAGE_SIZE],
         )
         for page in range(1, last_page + 1)
     }
@@ -140,15 +165,19 @@ def site(chapter_count: int) -> dict[str, str]:
                 f"Odalys counted {number} moths.",
             ]
         )
+    for position in insert_before:
+        pages[BASE + inserted_path(position)] = chapter_page(
+            [f"A new lamp burned before shelf {position}.", "Odalys lit it twice."]
+        )
     return pages
 
 
-def _chapter_list(numbers: list[int]) -> str:
+def _chapter_list(links: Sequence[tuple[str, str]]) -> str:
     items = "".join(
         f'<li><span class="glyphicon glyphicon-certificate"></span>'
-        f'<a href="{chapter_path(number)}" title="{escape(chapter_title(number))}">'
-        f'<span class="chapter-text">{escape(chapter_title(number))}</span></a></li>'
-        for number in numbers
+        f'<a href="{path}" title="{escape(title)}">'
+        f'<span class="chapter-text">{escape(title)}</span></a></li>'
+        for path, title in links
     )
     return f'<ul class="list-chapter">{items}</ul>'
 

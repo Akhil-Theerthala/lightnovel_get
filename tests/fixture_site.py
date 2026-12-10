@@ -58,10 +58,12 @@ class Faults:
 
 
 class FixtureSite:
-    def __init__(self, chapters: int, faults: Faults) -> None:
+    def __init__(
+        self, chapters: int, faults: Faults, insert_before: Sequence[int] = ()
+    ) -> None:
         self._pages = {
             _path(url): _with_bad_title(html, faults.bad_title).encode()
-            for url, html in site(chapters).items()
+            for url, html in site(chapters, insert_before).items()
         }
         self._numbers = {
             chapter_path(number): number for number in range(1, chapters + 1)
@@ -215,11 +217,22 @@ def _parser() -> argparse.ArgumentParser:
         metavar="STATUS",
         help="answer /robots.txt with STATUS",
     )
+    parser.add_argument(
+        "--insert-before",
+        type=int,
+        action="append",
+        default=[],
+        metavar="POSITION",
+        help="put a new chapter before the chapter at POSITION of the list with no insert",
+    )
     return parser
 
 
 def build(argv: Sequence[str]) -> FixtureServer:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if any(not 1 <= position <= args.chapters + 1 for position in args.insert_before):
+        parser.error(f"--insert-before: a POSITION is not in 1-{args.chapters + 1}")
     faults = Faults(
         fail=dict(args.fail),
         challenge=args.challenge,
@@ -232,7 +245,7 @@ def build(argv: Sequence[str]) -> FixtureServer:
         robots=args.robots.read_bytes() if args.robots is not None else None,
         robots_status=args.robots_status,
     )
-    novel_site = FixtureSite(args.chapters, faults)
+    novel_site = FixtureSite(args.chapters, faults, args.insert_before)
     return FixtureServer(
         novel_site.respond, port=args.port, latency=args.latency, log=args.log
     )
