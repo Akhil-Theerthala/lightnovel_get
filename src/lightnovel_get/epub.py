@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import zipfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from html import escape
 from pathlib import Path
+from xml.etree import ElementTree
 
 from ebooklib import epub
 
-from lightnovel_get.model import Cover
+from lightnovel_get import __version__
+from lightnovel_get.model import ChapterSelection, Cover, State
+from lightnovel_get.store import NovelRecord, StoredChapter
 
 _CSS = """\
 body { margin: 5%; line-height: 1.5; }
@@ -26,6 +32,19 @@ _COVER_SIGNATURES = {
     "image/webp": re.compile(rb"RIFF.{4}WEBP", re.DOTALL),
 }
 _FORBIDDEN_IN_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+_ILLEGAL_IN_FILE_NAMES = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_NAME_BYTES = 255
+_CHAPTER_FILE = re.compile(r"(?:.*/)?chapter-[0-9]+\.xhtml")
+_DC = "{http://purl.org/dc/elements/1.1/}"
+_NOTES = {
+    State.FAILED: "This chapter was not downloaded. The site gave no text for it. "
+    "A later run of lightnovel-get tries it again.",
+    State.LOCKED: "This chapter is locked on the site. lightnovel-get does not get "
+    "locked chapters. A later run gets it when the site frees it.",
+    State.PENDING: "This chapter is not downloaded yet. "
+    "Type the same command again to get it.",
+    State.DONE: "lightnovel-get cannot read the stored text of this chapter.",
+}
 
 
 @dataclass(frozen=True)
@@ -59,6 +78,116 @@ def cover_from_bytes(data: bytes) -> Cover | None:
 
 def xml_safe(text: str) -> str:
     return _FORBIDDEN_IN_XML.sub("", text)
+
+
+def book_identifier(url: str, selection: ChapterSelection) -> str:
+    label = selection.label()
+    return url if label == "all" else f"{url}#chapters={label}"
+
+
+def book_path(output: Path, title: str, selection: ChapterSelection) -> Path:
+    if output.suffix.lower() == ".epub" and not output.is_dir():
+        return output
+    label = selection.label()
+    suffix = ".epub" if label == "all" else f" ({label}).epub"
+    stem = _ILLEGAL_IN_FILE_NAMES.sub("", title).strip(" .") or "novel"
+    while len(f".{stem}{suffix}.part".encode()) > _NAME_BYTES:
+        stem = stem[:-1]
+    return output / f"{stem.rstrip(' .') or 'novel'}{suffix}"
+
+
+def plan_book(
+    record: NovelRecord,
+    rows: Sequence[StoredChapter],
+    cleaned: Mapping[str, str],
+    selection: ChapterSelection,
+    cover: Cover | None,
+) -> Book | None:
+    listed = sorted(
+        (row for row in rows if row.position is not None),
+        key=lambda row: row.position or 0,
+    )
+    wanted = set(_resolve(selection, len(listed) and (listed[-1].position or 0)))
+    chosen: list[StoredChapter] = []
+    unlisted = sorted(
+        (row for row in rows if row.position is None), key=lambda row: row.seq
+    )
+    for row in listed:
+        while unlisted and unlisted[0].seq < row.seq:
+            if row.position in wanted:
+                chosen.append(unlisted[0])
+            unlisted.pop(0)
+        if row.position in wanted:
+            chosen.append(row)
+    if selection.is_open:
+        chosen += unlisted
+    while chosen and chosen[-1].state is not State.DONE:
+        chosen.pop()
+    if not chosen:
+        return None
+    novel = record.novel
+    return Book(
+        identifier=book_identifier(novel.url, selection),
+        title=novel.title,
+        language="en",
+        authors=novel.authors,
+        genres=novel.genres,
+        status=novel.status,
+        description=novel.description,
+        source_url=novel.url,
+        cover=cover,
+        chapters=tuple(
+            BookChapter(
+                f"chapter-{row.seq:05d}.xhtml",
+                row.title,
+                cleaned.get(row.key) or f"<p>{escape(_NOTES[row.state])}</p>",
+            )
+            for row in chosen
+        ),
+        total=record.total,
+    )
+
+
+def _resolve(selection: ChapterSelection, count: int) -> list[int]:
+    return selection.resolve(count) if count else []
+
+
+def fingerprint(book: Book) -> str:
+    cover = book.cover
+    fields = [
+        __version__,
+        book.identifier,
+        book.title,
+        book.language,
+        list(book.authors),
+        list(book.genres),
+        book.status,
+        book.description,
+        book.source_url,
+        None if cover is None else [cover.media_type, cover.data.hex()],
+        [[chapter.file_name, chapter.title, chapter.body] for chapter in book.chapters],
+        book.total,
+    ]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def read_identity(path: Path) -> tuple[str, int] | None:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            container = ElementTree.fromstring(archive.read("META-INF/container.xml"))
+            rootfile = container.find(
+                ".//{urn:oasis:names:tc:opendocument:xmlns:container}rootfile"
+            )
+            if rootfile is None:
+                return None
+            package = ElementTree.fromstring(archive.read(rootfile.attrib["full-path"]))
+            names = archive.namelist()
+    except (OSError, zipfile.BadZipFile, KeyError, ElementTree.ParseError):
+        return None
+    identifier = package.findtext(f".//{_DC}identifier")
+    if identifier is None:
+        return None
+    return identifier, sum(1 for name in names if _CHAPTER_FILE.fullmatch(name))
 
 
 class _DeflatedWriter(epub.EpubWriter):

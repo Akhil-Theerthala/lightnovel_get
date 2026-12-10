@@ -13,11 +13,16 @@ from support import JPEG, PNG
 from lightnovel_get.epub import (
     Book,
     BookChapter,
+    book_path,
     cover_from_bytes,
+    fingerprint,
+    plan_book,
+    read_identity,
     write_epub,
     xml_safe,
 )
-from lightnovel_get.model import Cover
+from lightnovel_get.model import ChapterSelection, Cover, Novel, State
+from lightnovel_get.store import NovelRecord, StoredChapter
 
 GIF = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"
 WEBP = b"RIFF\x0c\x00\x00\x00WEBPVP8 "
@@ -405,3 +410,269 @@ def test_a_control_character_in_a_title_does_not_stop_the_write(tmp_path: Path):
     chapter_body = body_text(book, seventh.file_name)
     assert "<h1>Chapter 7: Tide &lt;7&gt; &amp; Salt</h1>" in chapter_body
     assert seventh.body in chapter_body
+
+
+NOVEL = Novel(
+    title="Dust and Brass",
+    url="https://novels.test/dust-and-brass.html",
+    authors=("Mira Okonkwo-Vale",),
+    genres=("Fantasy",),
+    status="Ongoing",
+    description="A clockmaker repairs a town that forgot the hour.",
+    cover_url=None,
+    source="novelfull",
+)
+RECORD = NovelRecord(
+    id=1,
+    novel=NOVEL,
+    total=5,
+    book_path=None,
+    book_selection=None,
+    book_fingerprint=None,
+    checked_at=None,
+)
+ALL = ChapterSelection.parse("all")
+
+
+def stored(position: int | None, seq: int, state: State) -> StoredChapter:
+    return StoredChapter(
+        key=f"/dust/{seq}",
+        url=f"https://novels.test/dust/{seq}",
+        title=f"Gear {seq}",
+        position=position,
+        seq=seq,
+        state=state,
+        attempts=0,
+        last_error=None,
+    )
+
+
+def texts(rows: list[StoredChapter]) -> dict[str, str]:
+    return {
+        row.key: f"<p>Gear {row.seq} turned.</p>"
+        for row in rows
+        if row.state is State.DONE
+    }
+
+
+def test_a_failed_chapter_between_done_chapters_gets_a_note_page():
+    rows = [
+        stored(1, 1, State.DONE),
+        stored(2, 2, State.FAILED),
+        stored(3, 3, State.LOCKED),
+        stored(4, 4, State.DONE),
+        stored(5, 5, State.FAILED),
+    ]
+
+    book = plan_book(RECORD, rows, texts(rows), ALL, None)
+
+    assert book is not None
+    assert [chapter.file_name for chapter in book.chapters] == [
+        f"chapter-{n:05d}.xhtml" for n in (1, 2, 3, 4)
+    ]
+    assert [chapter.title for chapter in book.chapters] == [
+        "Gear 1",
+        "Gear 2",
+        "Gear 3",
+        "Gear 4",
+    ]
+    assert book.chapters[0].body == "<p>Gear 1 turned.</p>"
+    assert "Gear" not in book.chapters[1].body
+    assert "not downloaded" in book.chapters[1].body
+    assert "locked" in book.chapters[2].body
+    assert book.chapters[3].body == "<p>Gear 4 turned.</p>"
+
+
+def test_a_pending_chapter_before_a_done_chapter_gets_a_note_page():
+    rows = [stored(1, 1, State.PENDING), stored(2, 2, State.DONE)]
+
+    book = plan_book(RECORD, rows, texts(rows), ALL, None)
+
+    assert book is not None
+    assert [chapter.file_name for chapter in book.chapters] == [
+        "chapter-00001.xhtml",
+        "chapter-00002.xhtml",
+    ]
+    assert "not downloaded" in book.chapters[0].body
+
+
+def test_no_done_chapter_in_the_selection_gives_no_book():
+    rows = [stored(1, 1, State.DONE), stored(2, 2, State.FAILED)]
+
+    assert (
+        plan_book(RECORD, rows, texts(rows), ChapterSelection.parse("2"), None) is None
+    )
+    assert plan_book(RECORD, [], {}, ALL, None) is None
+
+
+def test_a_chapter_that_left_the_site_keeps_its_place_by_seq():
+    rows = [
+        stored(1, 1, State.DONE),
+        stored(None, 2, State.DONE),
+        stored(2, 3, State.DONE),
+        stored(None, 6, State.DONE),
+        stored(3, 5, State.DONE),
+        stored(None, 7, State.DONE),
+    ]
+
+    book = plan_book(RECORD, rows, texts(rows), ALL, None)
+
+    assert book is not None
+    assert [chapter.file_name for chapter in book.chapters] == [
+        f"chapter-{n:05d}.xhtml" for n in (1, 2, 3, 5, 6, 7)
+    ]
+    part = plan_book(RECORD, rows, texts(rows), ChapterSelection.parse("1-2"), None)
+    assert part is not None
+    assert [chapter.file_name for chapter in part.chapters] == [
+        f"chapter-{n:05d}.xhtml" for n in (1, 2, 3)
+    ]
+
+
+def test_an_inserted_chapter_is_in_list_order_and_keeps_its_seq_file_name():
+    rows = [
+        stored(1, 1, State.DONE),
+        stored(3, 2, State.DONE),
+        stored(2, 3, State.DONE),
+    ]
+
+    book = plan_book(RECORD, rows, texts(rows), ALL, None)
+
+    assert book is not None
+    assert [chapter.file_name for chapter in book.chapters] == [
+        "chapter-00001.xhtml",
+        "chapter-00003.xhtml",
+        "chapter-00002.xhtml",
+    ]
+
+
+def test_the_book_takes_the_facts_of_the_record_and_the_selection():
+    cover = Cover(PNG, "image/png")
+    rows = [stored(1, 1, State.DONE), stored(2, 2, State.DONE)]
+
+    whole = plan_book(RECORD, rows, texts(rows), ALL, cover)
+    part = plan_book(RECORD, rows, texts(rows), ChapterSelection.parse("2-"), None)
+
+    assert whole is not None and part is not None
+    assert whole.identifier == NOVEL.url
+    assert part.identifier == f"{NOVEL.url}#chapters=2-"
+    assert (whole.title, whole.authors, whole.genres) == (
+        "Dust and Brass",
+        ("Mira Okonkwo-Vale",),
+        ("Fantasy",),
+    )
+    assert (whole.status, whole.description, whole.source_url) == (
+        "Ongoing",
+        NOVEL.description,
+        NOVEL.url,
+    )
+    assert (whole.language, whole.total, whole.cover) == ("en", 5, cover)
+    assert part.cover is None
+    assert [chapter.file_name for chapter in part.chapters] == ["chapter-00002.xhtml"]
+
+
+@pytest.mark.parametrize(
+    ("output", "selection", "name"),
+    [
+        ("shelf", "all", "shelf/Dust and Brass.epub"),
+        ("shelf", "1-50, 60", "shelf/Dust and Brass (1-50, 60).epub"),
+        ("shelf", "100-", "shelf/Dust and Brass (100-).epub"),
+        ("shelf/brass.epub", "all", "shelf/brass.epub"),
+        ("shelf/brass.epub", "3-4", "shelf/brass.epub"),
+    ],
+)
+def test_book_path_comes_from_the_selection(tmp_path, output, selection, name):
+    (tmp_path / "shelf").mkdir()
+
+    path = book_path(
+        tmp_path / output, "Dust and Brass", ChapterSelection.parse(selection)
+    )
+
+    assert path == tmp_path / name
+
+
+def test_book_path_removes_the_characters_that_a_file_name_cannot_have(tmp_path):
+    assert book_path(tmp_path, 'Dust: "Brass" / Hours?', ALL) == (
+        tmp_path / "Dust Brass  Hours.epub"
+    )
+    assert book_path(tmp_path, " .. ", ALL) == tmp_path / "novel.epub"
+
+
+def test_book_path_for_a_folder_that_ends_in_epub_is_in_that_folder(tmp_path):
+    folder = tmp_path / "books.epub"
+    folder.mkdir()
+
+    assert book_path(folder, "Dust", ALL) == folder / "Dust.epub"
+
+
+@pytest.mark.parametrize(
+    ("title", "selection"),
+    [
+        ("L" * 300, "all"),
+        ("\u706f" * 100, "all"),
+        ("\u706f" * 100, "1-50, 60, 100-"),
+        ("L" * 300, "1-50, 60, 100-"),
+    ],
+)
+def test_a_long_title_is_cut_so_that_the_part_name_fits(tmp_path, title, selection):
+    path = book_path(tmp_path, title, ChapterSelection.parse(selection))
+
+    part = f".{path.name}.part"
+    assert len(part.encode()) <= 255
+    assert len(part.encode()) > 240
+    assert path.name.endswith(".epub" if selection == "all" else f" ({selection}).epub")
+    assert title.startswith(path.name.split(" (")[0].removesuffix(".epub"))
+    write_epub(a_book(1), path)
+    assert path.exists()
+
+
+def test_a_short_title_is_not_cut(tmp_path):
+    assert book_path(tmp_path, "L" * 200, ALL).name == "L" * 200 + ".epub"
+
+
+def test_fingerprint_changes_with_a_new_chapter_and_with_a_new_cover():
+    base = a_book(1, 2)
+
+    assert fingerprint(base) == fingerprint(a_book(1, 2))
+    others = [
+        a_book(1, 2, 3),
+        a_book(1, 2, cover=Cover(PNG, "image/png")),
+        a_book(1, 2, cover=Cover(JPEG, "image/jpeg")),
+        replace(base, title="Salt"),
+        replace(base, identifier="x"),
+        replace(base, authors=()),
+        replace(base, genres=()),
+        replace(base, status=None),
+        replace(base, description=""),
+        replace(base, source_url="y"),
+        replace(base, language="fr"),
+        replace(base, total=41),
+        replace(base, chapters=(chapter(1), replace(chapter(2), body="<p>x</p>"))),
+        replace(base, chapters=(chapter(1), replace(chapter(2), title="x"))),
+        replace(base, chapters=(chapter(1), replace(chapter(2), file_name="x"))),
+        replace(base, chapters=(chapter(2), chapter(1))),
+    ]
+    prints = {fingerprint(book) for book in others}
+    assert len(prints) == len(others)
+    assert fingerprint(base) not in prints
+
+
+def test_fingerprint_changes_with_the_package_version(monkeypatch):
+    before = fingerprint(a_book(1))
+    monkeypatch.setattr("lightnovel_get.epub.__version__", "0.0.0.test")
+
+    assert fingerprint(a_book(1)) != before
+
+
+def test_read_identity_of_a_book_and_of_a_text_file(tmp_path):
+    book = tmp_path / "book.epub"
+    write_epub(a_book(3, 4, 10, cover=Cover(PNG, "image/png")), book)
+    text = tmp_path / "notes.epub"
+    text.write_text("not a book")
+    empty = tmp_path / "empty.epub"
+    with zipfile.ZipFile(empty, "w") as archive:
+        archive.writestr("mimetype", "application/epub+zip")
+
+    assert read_identity(book) == (BOOK.identifier, 3)
+    assert read_identity(text) is None
+    assert read_identity(empty) is None
+    assert read_identity(tmp_path / "missing.epub") is None
