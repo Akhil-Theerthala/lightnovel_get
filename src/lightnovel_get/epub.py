@@ -139,7 +139,7 @@ def plan_book(
         (row for row in rows if row.position is not None),
         key=lambda row: row.position or 0,
     )
-    wanted = set(_resolve(selection, len(listed) and (listed[-1].position or 0)))
+    wanted = set(numbers_in(selection, len(listed) and (listed[-1].position or 0)))
     chosen: list[StoredChapter] = []
     unlisted = sorted(
         (row for row in rows if row.position is None and row.state is State.DONE),
@@ -178,7 +178,7 @@ def plan_book(
         cover=cover,
         chapters=tuple(
             BookChapter(
-                f"chapter-{row.seq:05d}.xhtml",
+                chapter_file(row.seq),
                 row.title,
                 cleaned.get(row.key) or f"<p>{escape(_NOTES[row.state])}</p>",
             )
@@ -199,11 +199,15 @@ def _slot(listed: Sequence[StoredChapter], seq: int) -> int:
     )
 
 
-def _resolve(selection: ChapterSelection, count: int) -> list[int]:
+def numbers_in(selection: ChapterSelection, count: int) -> list[int]:
     try:
-        return selection.resolve(count) if count else []
+        return selection.resolve(count)
     except SelectionError:
         return []
+
+
+def chapter_file(seq: int) -> str:
+    return f"chapter-{seq:05d}.xhtml"
 
 
 def fingerprint(book: Book) -> str:

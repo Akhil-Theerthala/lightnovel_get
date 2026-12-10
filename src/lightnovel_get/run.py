@@ -9,8 +9,10 @@ from urllib.parse import urlsplit
 from lightnovel_get.epub import (
     book_identifier,
     book_seqs,
+    chapter_file,
     cover_from_bytes,
     fingerprint,
+    numbers_in,
     plan_book,
     read_identity,
     write_epub,
@@ -33,7 +35,6 @@ from lightnovel_get.model import (
     Cover,
     Listed,
     Paged,
-    SelectionError,
     State,
     Toc,
     toc_total,
@@ -326,7 +327,7 @@ def _sync(
         return _saved_total(opened, len(placed), ctx), diff
     pages = {1: toc.first_page, toc.page_count: toc.last_page}
     plan = plan_pages(
-        store.snapshot(novel_id), toc, _resolve(selection, toc_total(toc))
+        store.snapshot(novel_id), toc, numbers_in(selection, toc_total(toc))
     )
     if isinstance(plan, ReadPages):
         _read_pages(toc, plan.pages, pages, ctx)
@@ -437,7 +438,7 @@ def _write_book(
     book = plan_book(record, rows, cleaned, selection, store.cover(novel_id), keep)
     if book is None:
         return None
-    by_file = {f"chapter-{row.seq:05d}.xhtml": row for row in rows}
+    by_file = {chapter_file(row.seq): row for row in rows}
     chosen = [by_file[chapter.file_name] for chapter in book.chapters]
     count = sum(row.state is State.DONE for row in chosen)
     wanted = set(_numbers(selection, rows))
@@ -460,16 +461,9 @@ def _write_book(
     return BookSaved(path, count, total, path.stat().st_size, changed=True)
 
 
-def _resolve(selection: ChapterSelection, total: int) -> list[int]:
-    try:
-        return selection.resolve(total)
-    except SelectionError:
-        return []
-
-
 def _numbers(selection: ChapterSelection, rows: Sequence[StoredChapter]) -> list[int]:
     listed = [row.position for row in rows if row.position is not None]
-    return _resolve(selection, max(listed, default=0))
+    return numbers_in(selection, max(listed, default=0))
 
 
 def _own_seqs(path: Path, url: str, selection: ChapterSelection) -> frozenset[int]:
