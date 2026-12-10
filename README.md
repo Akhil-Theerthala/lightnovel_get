@@ -241,7 +241,7 @@ The tests use invented pages and a server on `127.0.0.1`. They send no request t
 | `src/lightnovel_get/toc.py` | The position of each chapter in a chapter list of pages |
 | `src/lightnovel_get/store.py` | The library: the SQLite file with the novels, the chapters, and the cover |
 | `src/lightnovel_get/run.py` | One run for a novel: the chapter list, the chapter downloads, the stop reasons, and the book write |
-| `src/lightnovel_get/lookup.py` | The text rule for a novel name, and the order of the search results by their title |
+| `src/lightnovel_get/lookup.py` | The text rule for a novel name, the order of the search results by their title, and the shorter queries that `relaxed_queries` makes from the words of a name |
 | `src/lightnovel_get/epub.py` | The book plan from the stored chapters, the book path, and the EPUB writer |
 | `src/lightnovel_get/cli.py` | The arguments, the questions, the progress bar, and the texts on the screen |
 
