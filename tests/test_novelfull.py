@@ -1,3 +1,4 @@
+import dataclasses
 import io
 import re
 import warnings
@@ -1308,6 +1309,21 @@ def test_search_gives_the_hits_of_the_page():
     )
 
 
+def test_search_reads_a_row_link_against_the_address_of_the_result_page():
+    fetcher = FakeFetcher(
+        {
+            "https://novels.test/shelf/search?keyword=lamp": result_page(
+                title_row("lantern.html", "Lantern")
+            )
+        }
+    )
+    source = NovelfullSource(fetcher, base_url="https://novels.test/shelf")
+
+    assert [found.url for found in source.search("lamp")] == [
+        "https://novels.test/shelf/lantern.html"
+    ]
+
+
 class RaisingFetcher:
     def __init__(self, error: Exception) -> None:
         self.error = error
@@ -1582,6 +1598,20 @@ def test_hit_keeps_each_character_of_the_site_that_is_not_white_space():
     )
 
 
+def test_hit_keeps_letters_that_are_not_ascii_in_each_value():
+    page = result_page(
+        '<h3 class="truyen-title"><a href="/attribute.html" title="夜灯 Écrivain">Lamp</a></h3>'
+        + '<span class="author">夜灯 Écrivain</span>'
+        + '<span class="chapter-text">第3章 Éclat</span>',
+        '<h3 class="truyen-title"><a href="/link-text.html">夜灯 Écrivain</a></h3>',
+    )
+
+    assert parse_search(page, SEARCH_PAGE) == (
+        hit("夜灯 Écrivain", "/attribute.html", ("夜灯 Écrivain",), "第3章 Éclat"),
+        hit("夜灯 Écrivain", "/link-text.html"),
+    )
+
+
 @pytest.fixture
 def local_source(tmp_path):
     servers: list[fixture_site.FixtureServer] = []
@@ -1664,6 +1694,21 @@ def test_hit_has_the_fields_of_the_contract_in_their_order():
     )
     with pytest.raises(AttributeError):
         found.title = "Another Title"
+
+
+def test_hit_fields_are_exactly_those_of_the_contract_in_their_order():
+    assert [field.name for field in dataclasses.fields(Hit)] == [
+        "title",
+        "url",
+        "source",
+        "authors",
+        "latest",
+    ]
+
+
+def test_hit_with_no_source_raises_type_error():
+    with pytest.raises(TypeError):
+        Hit("Lamp", "https://novels.test/lamp.html")
 
 
 def test_parse_search_reads_only_the_result_rows_of_the_container():
