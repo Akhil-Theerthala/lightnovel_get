@@ -823,6 +823,12 @@ def test_a_removed_chapter_of_the_old_book_stays_when_its_next_chapter_is_outsid
         pytest.param([2, 3, 4], [1], [1, 2, 3, 4], id="the-first-chapter"),
         pytest.param([1, 2, 3], [4, 5], [1, 2, 3, 4, 5], id="the-last-chapters"),
         pytest.param(
+            [6, 1, 2, 3, 4],
+            [5],
+            [6, 1, 2, 3, 4, 5],
+            id="insert-at-the-start-then-the-last-chapter-left",
+        ),
+        pytest.param(
             [1, 2, 3, 6, 7], [4, 5], [1, 2, 3, 4, 5, 6, 7], id="two-next-to-each-other"
         ),
         pytest.param(
