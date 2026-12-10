@@ -1551,3 +1551,17 @@ def test_novel_of_a_hit_address_has_the_same_address(local_source, query, title,
     assert novel.url == found.url
     assert novel.title == title
     assert toc_total(toc) == total
+
+
+def test_hit_has_the_fields_of_the_contract_in_their_order():
+    found = Hit("A Title", "https://novels.test/a.html", "novelfull")
+
+    assert found == Hit(
+        title="A Title",
+        url="https://novels.test/a.html",
+        source="novelfull",
+        authors=(),
+        latest="",
+    )
+    with pytest.raises(AttributeError):
+        found.title = "Another Title"  # type: ignore[misc]
