@@ -247,7 +247,7 @@ def download(
     book = written if isinstance(written, BookSaved) else None
     selected = _selected(rows, _numbers(selection, rows))
     failed = [row for row in selected if row.state is State.FAILED]
-    in_book = _own_seqs(path, opened.record.novel.url, selection) if failed else ()
+    in_book = book_seqs(path) if failed and book is not None else frozenset()
     return NovelResult(
         title=opened.record.novel.title,
         done=sum(row.state is State.DONE for row in selected),
@@ -457,8 +457,9 @@ def _write_book(
     remembered = record.book_path == path and record.book_selection == selection
     if remembered and own and record.book_fingerprint == print_:
         return BookSaved(path, count, total, path.stat().st_size, changed=False)
-    if identity is not None and own and identity[1] > len(book.chapters):
-        return BookKept(path, identity[1], len(book.chapters))
+    with_text = sum(not chapter.note for chapter in book.chapters)
+    if identity is not None and own and identity[1] > with_text:
+        return BookKept(path, identity[1], with_text)
     write_epub(book, path)
     if remembered:
         store.mark_written(novel_id, print_)
@@ -468,13 +469,6 @@ def _write_book(
 def _numbers(selection: ChapterSelection, rows: Sequence[StoredChapter]) -> list[int]:
     listed = [row.position for row in rows if row.position is not None]
     return numbers_in(selection, max(listed, default=0))
-
-
-def _own_seqs(path: Path, url: str, selection: ChapterSelection) -> frozenset[int]:
-    identity = read_identity(path)
-    if identity is None or identity[0] != book_identifier(url, selection):
-        return frozenset()
-    return book_seqs(path)
 
 
 def _selected(

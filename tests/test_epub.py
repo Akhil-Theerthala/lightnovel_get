@@ -1,4 +1,5 @@
 import os
+import shutil
 import stat
 import zipfile
 from dataclasses import replace
@@ -943,3 +944,103 @@ def test_a_selection_past_the_stored_list_gives_no_book():
     assert (
         plan_book(RECORD, rows, texts(rows), ChapterSelection.parse("9-"), None) is None
     )
+
+
+def test_read_identity_counts_the_chapters_with_text_and_not_the_note_pages(tmp_path):
+    rows = [
+        stored(1, 1, State.DONE),
+        stored(2, 2, State.FAILED),
+        stored(3, 3, State.LOCKED),
+        stored(4, 4, State.DONE),
+        stored(5, 5, State.DONE),
+    ]
+    planned = plan_book(RECORD, rows, texts(rows), ALL, None)
+    assert planned is not None
+    book = tmp_path / "book.epub"
+
+    write_epub(planned, book)
+
+    assert read_identity(book) == ("https://novels.test/dust-and-brass.html", 3)
+    assert book_seqs(book) == {1, 2, 3, 4, 5}
+
+
+def test_read_identity_counts_each_chapter_of_a_book_with_no_note_mark(tmp_path):
+    rows = [
+        stored(1, 1, State.DONE),
+        stored(2, 2, State.FAILED),
+        stored(3, 3, State.DONE),
+    ]
+    planned = plan_book(RECORD, rows, texts(rows), ALL, None)
+    assert planned is not None
+    unmarked = replace(
+        planned,
+        chapters=tuple(
+            BookChapter(chapter.file_name, chapter.title, chapter.body)
+            for chapter in planned.chapters
+        ),
+    )
+    book = tmp_path / "book.epub"
+
+    write_epub(unmarked, book)
+
+    assert read_identity(book) == ("https://novels.test/dust-and-brass.html", 3)
+
+
+def test_a_chapter_text_cannot_make_a_note_mark(tmp_path):
+    rows = [stored(1, 1, State.DONE), stored(2, 2, State.DONE)]
+    mark = '<meta name="lightnovel-get-notes" content="chapter-00001.xhtml"/>'
+    bodies = {row.key: f"<p>Gear {row.seq}.</p>{mark}" for row in rows}
+    planned = plan_book(RECORD, rows, bodies, ALL, None)
+    assert planned is not None
+    book = tmp_path / "book.epub"
+
+    write_epub(planned, book)
+
+    assert read_identity(book) == ("https://novels.test/dust-and-brass.html", 2)
+
+
+def test_a_note_page_is_marked_in_the_book_plan():
+    rows = [
+        stored(1, 1, State.DONE),
+        stored(2, 2, State.FAILED),
+        stored(3, 3, State.LOCKED),
+        stored(4, 4, State.PENDING),
+        stored(5, 5, State.DONE),
+        stored(6, 6, State.DONE),
+    ]
+    bodies = {**texts(rows), "/dust/6": ""}
+
+    book = plan_book(RECORD, rows, bodies, ALL, None)
+
+    assert book is not None
+    assert [chapter.note for chapter in book.chapters] == [
+        False,
+        True,
+        True,
+        True,
+        False,
+        True,
+    ]
+
+
+@pytest.mark.epubcheck
+@pytest.mark.skipif(
+    shutil.which("epubcheck") is None,
+    reason="epubcheck is not installed",
+)
+def test_a_book_with_note_pages_has_no_epubcheck_error(tmp_path):
+    from test_epubcheck import assert_no_epubcheck_error
+
+    rows = [
+        stored(1, 1, State.DONE),
+        stored(2, 2, State.FAILED),
+        stored(3, 3, State.LOCKED),
+        stored(4, 4, State.DONE),
+    ]
+    planned = plan_book(RECORD, rows, texts(rows), ALL, None)
+    assert planned is not None
+    book = tmp_path / "book.epub"
+    write_epub(planned, book)
+    assert read_identity(book) == ("https://novels.test/dust-and-brass.html", 2)
+
+    assert_no_epubcheck_error(book)

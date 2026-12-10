@@ -48,6 +48,8 @@ _UNREADABLE = (
     ElementTree.ParseError,
 )
 _DC = "{http://purl.org/dc/elements/1.1/}"
+_OPF = "{http://www.idpf.org/2007/opf}"
+_NOTE_MARK = "lightnovel-get-notes"
 _NOTES = {
     State.FAILED: "This chapter was not downloaded. The site gave no text for it. "
     "A later run of lightnovel-get tries it again.",
@@ -64,6 +66,7 @@ class BookChapter:
     file_name: str
     title: str
     body: str
+    note: bool = False
 
 
 @dataclass(frozen=True)
@@ -176,16 +179,16 @@ def plan_book(
         description=novel.description,
         source_url=novel.url,
         cover=cover,
-        chapters=tuple(
-            BookChapter(
-                chapter_file(row.seq),
-                row.title,
-                cleaned.get(row.key) or f"<p>{escape(_NOTES[row.state])}</p>",
-            )
-            for row in chosen
-        ),
+        chapters=tuple(_chapter(row, cleaned.get(row.key)) for row in chosen),
         total=record.total,
     )
+
+
+def _chapter(row: StoredChapter, text: str | None) -> BookChapter:
+    if text:
+        return BookChapter(chapter_file(row.seq), row.title, text)
+    note = f"<p>{escape(_NOTES[row.state])}</p>"
+    return BookChapter(chapter_file(row.seq), row.title, note, note=True)
 
 
 def _slot(listed: Sequence[StoredChapter], seq: int) -> int:
@@ -244,7 +247,17 @@ def read_identity(path: Path) -> tuple[str, int] | None:
     identifier = package.findtext(f".//{_DC}identifier")
     if identifier is None:
         return None
-    return identifier, sum(1 for name in names if _CHAPTER_FILE.fullmatch(name))
+    notes = {
+        note
+        for meta in package.iter(f"{_OPF}meta")
+        if meta.get("name") == _NOTE_MARK
+        for note in meta.get("content", "").split()
+    }
+    return identifier, sum(
+        1
+        for name in names
+        if _CHAPTER_FILE.fullmatch(name) and name.rsplit("/", 1)[-1] not in notes
+    )
 
 
 def book_seqs(path: Path) -> frozenset[int]:
@@ -280,6 +293,11 @@ def write_epub(book: Book, path: Path) -> None:
     for genre in book.genres:
         package.add_metadata("DC", "subject", genre)
     package.add_metadata("DC", "source", book.source_url)
+    notes = " ".join(chapter.file_name for chapter in book.chapters if chapter.note)
+    if notes:
+        package.add_metadata(
+            "OPF", _NOTE_MARK, "", {"name": _NOTE_MARK, "content": notes}
+        )
     if book.cover is not None:
         package.set_cover(book.cover.file_name, book.cover.data, create_page=False)
 
@@ -351,10 +369,11 @@ def _xml_safe_book(book: Book) -> Book:
         description=xml_safe(book.description),
         source_url=xml_safe(book.source_url),
         chapters=tuple(
-            BookChapter(
-                xml_safe(chapter.file_name),
-                xml_safe(chapter.title),
-                xml_safe(chapter.body),
+            replace(
+                chapter,
+                file_name=xml_safe(chapter.file_name),
+                title=xml_safe(chapter.title),
+                body=xml_safe(chapter.body),
             )
             for chapter in book.chapters
         ),

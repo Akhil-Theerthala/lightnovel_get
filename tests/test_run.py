@@ -509,14 +509,33 @@ def test_a_stored_body_that_the_cleaner_refuses_gets_a_note_page(run, store):
     source = FakeSource.of(3)
     run(source)
     source.refused.add("2")
+    second = run.out / "second.epub"
+
+    result = run(source, path=second)
+
+    assert source.requests == []
+    assert result.stop is None and result.failed == ()
+    assert result.book is not None and result.book.chapter_count == 3
+    assert chapter_files(second) == [f"chapter-{n:05d}.xhtml" for n in (1, 2, 3)]
+    assert "cannot read the stored text" in chapter_body(second, 2)
+    assert "The clock struck Gear 1." in chapter_body(second, 1)
+
+
+def test_a_stored_body_that_the_cleaner_refuses_keeps_a_file_that_has_its_text(
+    run, store
+):
+    source = FakeSource.of(3)
+    run(source)
+    before = run.book.read_bytes()
+    source.refused.add("2")
 
     result = run(source)
 
     assert source.requests == []
     assert result.stop is None and result.failed == ()
-    assert chapter_files(run.book) == [f"chapter-{n:05d}.xhtml" for n in (1, 2, 3)]
-    assert "cannot read the stored text" in chapter_body(run.book, 2)
-    assert "The clock struck Gear 1." in chapter_body(run.book, 1)
+    assert result.book is None
+    assert result.kept == BookKept(run.book, 3, 2)
+    assert run.book.read_bytes() == before
 
 
 class ShortPageSource(FakeSource):

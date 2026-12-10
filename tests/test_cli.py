@@ -3189,3 +3189,157 @@ def test_a_warning_during_a_bar_comes_on_its_own_line_when_the_bar_ends(events, 
     sink.finish()
 
     assert masked(final_screen(terminal.getvalue())) == shown
+
+
+def test_a_kept_file_is_not_replaced_with_fewer_chapters_with_text(tmp_path, capsys):
+    book = kept_book(tmp_path, tmp_path, FakeSource(count=4))
+    before = book.read_bytes()
+    capsys.readouterr()
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+
+    code = run(FakeSource(count=4, failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert book.read_bytes() == before
+    output = capsys.readouterr()
+    assert masked(output.out) == panel(4) + (
+        "Dust and Brass: 4 chapters to download.\n"
+        "Chapters BAR 3/4 T T Chapter 4: Gear 4\n"
+    )
+    assert output.err == (
+        "Chapter 2 has no text on the site.\n"
+        f"{book} has 4 chapters and the new book has 3. The file was not replaced.\n"
+    )
+
+
+def test_a_kept_file_with_fewer_listed_chapters_gets_the_short_line_for_no_text(
+    tmp_path, capsys
+):
+    book = kept_book(tmp_path, tmp_path, FakeSource(count=6))
+    before = book.read_bytes()
+    capsys.readouterr()
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+
+    code = run(FakeSource(count=5, failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert book.read_bytes() == before
+    output = capsys.readouterr()
+    assert masked(output.out) == panel(5) + (
+        "Dust and Brass: 5 chapters to download.\n"
+        "Chapters BAR 4/5 T T Chapter 5: Gear 5\n"
+    )
+    assert output.err == (
+        "Chapter 2 has no text on the site.\n"
+        f"{book} has 6 chapters and the new book has 4. The file was not replaced.\n"
+    )
+
+
+def test_a_book_that_was_not_written_over_a_book_of_the_tool_gets_the_short_line(
+    tmp_path, capsys, monkeypatch
+):
+    book = kept_book(tmp_path, tmp_path, FakeSource(count=2))
+    before = book.read_bytes()
+    capsys.readouterr()
+    monkeypatch.setattr("lightnovel_get.run.write_epub", no_space)
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+
+    code = run(FakeSource(count=3, failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert book.read_bytes() == before
+    assert capsys.readouterr().err == (
+        "Chapter 2 has no text on the site.\n"
+        f"The file {book} was not written: [Errno 28] No space left on device\n"
+    )
+
+
+def test_a_book_with_a_note_page_is_replaced_when_a_chapter_title_changes(
+    tmp_path, capsys
+):
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+    run(FakeSource(count=3, failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+    book = tmp_path / "Dust and Brass.epub"
+    assert chapter_texts(book) == ["1", "note", "3"]
+    capsys.readouterr()
+    source = FakeSource(count=3, failures={2: error}, titles={3: "Chapter 3: Gears"})
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert chapter_texts(book) == ["1", "note", "3"]
+    titles = [item.title for item in epub.read_epub(str(book)).toc]
+    assert titles == [
+        "Dust and Brass",
+        "Chapter 1: Gear 1",
+        "Chapter 2: Gear 2",
+        "Chapter 3: Gears",
+    ]
+    output = capsys.readouterr()
+    assert output.err == (
+        "Chapter 2 has no text on the site. The book has a note in its place.\n"
+    )
+    assert masked(output.out) == panel(3) + (
+        "Dust and Brass (in your library): 1 of 3 chapters to download.\n"
+        "Chapters BAR 2/3 T T  \n"
+        f"Saved {book} (2 of 3 chapters, SIZE)\n"
+    )
+
+
+def test_a_book_with_a_note_page_is_replaced_when_a_failed_cover_comes(
+    tmp_path, serve, capsys
+):
+    server = serve(Reply(status=404), Reply(body=JPEG))
+    novel = a_novel(cover_url=server.url + "/covers/brass.jpg")
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+    argv = [NOVEL_URL, "-o", str(tmp_path), "--delay", "0"]
+    run(FakeSource(novel, count=3, failures={2: error}), *argv)
+    book = tmp_path / "Dust and Brass.epub"
+    capsys.readouterr()
+
+    code = run(FakeSource(novel, count=3, failures={2: error}), *argv)
+
+    assert code == 1
+    assert chapter_texts(book) == ["1", "note", "3"]
+    covers = list(epub.read_epub(str(book)).get_items_of_type(ebooklib.ITEM_COVER))
+    assert len(covers) == 1
+    output = capsys.readouterr()
+    assert output.err == (
+        "Chapter 2 has no text on the site. The book has a note in its place.\n"
+    )
+    assert masked(output.out).endswith(f"Saved {book} (2 of 3 chapters, SIZE)\n")
+
+
+def test_a_kept_file_with_a_note_page_is_replaced_by_a_book_with_each_text(
+    tmp_path, capsys
+):
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+    book = kept_book(tmp_path, tmp_path, FakeSource(count=4, failures={2: error}))
+    assert chapter_texts(book) == ["1", "note", "3", "4"]
+    capsys.readouterr()
+
+    code = run(FakeSource(count=4), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert chapter_texts(book) == ["1", "2", "3", "4"]
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert masked(output.out).endswith(f"Saved {book} (4 of 4 chapters, SIZE)\n")
+
+
+def test_a_kept_file_is_replaced_by_a_book_with_as_many_chapters_with_text(
+    tmp_path, capsys
+):
+    book = kept_book(tmp_path, tmp_path, FakeSource(count=4))
+    capsys.readouterr()
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+
+    code = run(FakeSource(count=5, failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert chapter_texts(book) == ["1", "note", "3", "4", "5"]
+    output = capsys.readouterr()
+    assert output.err == (
+        "Chapter 2 has no text on the site. The book has a note in its place.\n"
+    )
+    assert masked(output.out).endswith(f"Saved {book} (4 of 5 chapters, SIZE)\n")
