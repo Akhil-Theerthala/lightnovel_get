@@ -1211,7 +1211,6 @@ TERMINAL_CODES = re.compile(r"\x1b\[([0-9;?]*)([A-Za-z])|\r|\n|[^\x1b\r\n]+|\x1b
 
 
 def final_screen(stream: str) -> str:
-    """The lines that a terminal shows after it got the stream, for the codes that rich writes."""
     rows = [""]
     row = column = 0
     for match in TERMINAL_CODES.finditer(stream):
