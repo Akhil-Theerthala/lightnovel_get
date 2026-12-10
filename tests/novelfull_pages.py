@@ -48,7 +48,6 @@ def novel_page(
     cover: str = '<img src="/uploads/thumbs/lantern-archivist.jpg" alt="The Lantern Archivist">',
     links: Sequence[tuple[str, str]] | None = None,
 ) -> str:
-    """One page of the novel address with chapters first..last, or with the given links, in the chapter list."""
     if links is None:
         links = [(chapter_path(n), chapter_title(n)) for n in range(first, last + 1)]
     middle = (len(links) + 1) // 2
@@ -133,11 +132,6 @@ def chapter_page(paragraphs: list[str], *, content_id: str = "chapter-content") 
 
 
 def site(chapter_count: int, insert_before: Sequence[int] = ()) -> dict[str, str]:
-    """Every page of an invented novel with chapter_count chapters, keyed by address.
-
-    Each position in insert_before gets one new chapter before the chapter at that
-    position of the list with no insert.
-    """
     links: list[tuple[str, str]] = []
     for number in range(1, chapter_count + 2):
         links += [

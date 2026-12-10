@@ -71,12 +71,21 @@ class FakeSource:
     refused: set[str] = field(default_factory=set)
     requests: list[str] = field(default_factory=list)
     pages: list[int] = field(default_factory=list)
+    page_failure: BaseException | None = None
     title: str = "Dust and Brass"
     name: str = "fake"
 
     @classmethod
-    def of(cls, count: int, **options: object) -> FakeSource:
-        return cls([ref(n) for n in range(1, count + 1)], **options)  # type: ignore[arg-type]
+    def of(
+        cls,
+        count: int,
+        *,
+        page_size: int | None = None,
+        failures: dict[str, BaseException] | None = None,
+        title: str = "Dust and Brass",
+    ) -> FakeSource:
+        refs = [ref(n) for n in range(1, count + 1)]
+        return cls(refs, page_size, failures or {}, title=title)
 
     def matches(self, url: str) -> bool:
         return url.startswith("https://fake.test/")
@@ -108,6 +117,8 @@ class FakeSource:
         )
 
     def read_page(self, page: int) -> tuple[ChapterRef, ...]:
+        if self.page_failure is not None:
+            raise self.page_failure
         self.pages.append(page)
         assert self.page_size is not None
         return tuple(self.refs[(page - 1) * self.page_size : page * self.page_size])
@@ -432,10 +443,7 @@ def test_ctrl_c_in_the_write_of_the_book_keeps_the_old_book(run, store, monkeypa
 def test_ctrl_c_in_a_list_read_stops_before_any_chapter(run, store):
     source = FakeSource.of(12, page_size=5)
 
-    def interrupted(page: int) -> tuple[ChapterRef, ...]:
-        raise KeyboardInterrupt
-
-    source.read_page = interrupted  # type: ignore[method-assign]
+    source.page_failure = KeyboardInterrupt()
 
     result = run(source)
 
@@ -597,10 +605,7 @@ def test_a_list_page_failure_stops_before_any_chapter_and_keeps_the_stored_book(
         NOVEL_URL + "?page=2", "the list page has 51 chapters, more than 50"
     )
 
-    def broken(page: int) -> tuple[ChapterRef, ...]:
-        raise error
-
-    source.read_page = broken  # type: ignore[method-assign]
+    source.page_failure = error
     result = run(source)
 
     assert result.stop == Failed(error)
@@ -612,10 +617,7 @@ def test_a_blocked_list_page_stops_the_run(run, store):
     source = FakeSource.of(12, page_size=5)
     error = BotCheckError(NOVEL_URL + "?page=2", "HTTP 403, a bot check")
 
-    def blocked(page: int) -> tuple[ChapterRef, ...]:
-        raise error
-
-    source.read_page = blocked  # type: ignore[method-assign]
+    source.page_failure = error
     result = run(source)
 
     assert result.stop == Blocked(error)
