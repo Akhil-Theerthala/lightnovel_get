@@ -3074,6 +3074,24 @@ def test_two_host_names_do_not_block_each_other(serve, tmp_path):
     ]
 
 
+def test_two_ports_of_one_host_name_share_one_lock(serve, tmp_path):
+    one, two = serve(ONE_PAGE), serve(ONE_PAGE)
+    locks = tmp_path / "locks"
+    first, _ = quiet_fetcher(lock_dir=locks)
+    second, _ = quiet_fetcher(lock_dir=locks)
+    try:
+        first.text(one.url + "/a")
+        with pytest.raises(HostBusyError):
+            second.text(two.url + "/b")
+    finally:
+        first.close()
+        second.close()
+
+    assert one.paths == ["/robots.txt", "/a"]
+    assert two.paths == []
+    assert [entry.name for entry in locks.iterdir()] == ["127.0.0.1.lock"]
+
+
 def test_a_fetcher_with_no_lock_dir_takes_no_lock(serve, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     site = serve(ONE_PAGE, ONE_PAGE)
