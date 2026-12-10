@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import re
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
-from bs4 import BeautifulSoup, Comment, Tag
+from bs4 import (
+    BeautifulSoup,
+    Comment,
+    MarkupResemblesLocatorWarning,
+    Tag,
+    XMLParsedAsHTMLWarning,
+)
 from bs4.filter import SoupStrainer
 
 from lightnovel_get.fetch import Fetcher, FetchError, same_origin
@@ -169,8 +176,12 @@ def extract_chapter(html: str, url: str) -> str:
 
 
 def parse_search(html: str, url: str) -> tuple[Hit, ...]:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", MarkupResemblesLocatorWarning)
+        warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
+        soup = BeautifulSoup(html, "lxml")
     hits: dict[str, Hit] = {}
-    for row in BeautifulSoup(html, "lxml").select("div.list-truyen div.row"):
+    for row in soup.select("div.list-truyen div.row"):
         hit = _hit(row, url)
         if hit is not None and hit.url not in hits:
             hits[hit.url] = hit

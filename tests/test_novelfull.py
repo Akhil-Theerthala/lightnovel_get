@@ -1,11 +1,13 @@
 import io
 import re
+import warnings
 from pathlib import Path
 
 import ebooklib
 import fixture_site
 import novelfull_pages as pages
 import pytest
+from bs4 import MarkupResemblesLocatorWarning, XMLParsedAsHTMLWarning
 from ebooklib import epub
 
 from lightnovel_get.cli import main
@@ -1442,6 +1444,56 @@ def test_parse_search_reads_the_path_of_the_result_page_of_a_base_with_a_path(
     page = result_page(title_row(href, "Lamp"))
 
     assert parse_search(page, "https://novels.test/shelf/search?keyword=lamp") == hits
+
+
+XML_DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>\n'
+
+
+def test_parse_search_reads_a_page_after_an_xml_declaration_with_no_warning():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        hits = parse_search(XML_DECLARATION + pages.search_page("lantern"), SEARCH_PAGE)
+
+    assert hits == (
+        hit(
+            "Lantern of the Archive",
+            "/lantern-of-the-archive.html",
+            ("Tomas Reyes",),
+            "Chapter 95",
+        ),
+        hit(
+            "The Lantern Archivist",
+            "/the-lantern-archivist.html",
+            ("Mira Okonkwo-Vale",),
+            "Chapter 120: Shelf 120 of the Archive",
+        ),
+    )
+    assert [str(warning.message) for warning in caught] == []
+
+
+def test_parse_search_of_a_body_that_is_only_an_address_gives_no_warning():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        hits = parse_search(
+            "https://novels.test/the-lantern-archivist.html", SEARCH_PAGE
+        )
+
+    assert hits == ()
+    assert [str(warning.message) for warning in caught] == []
+
+
+def test_parse_search_leaves_the_warning_filters_of_the_process_alone():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        parse_search(XML_DECLARATION + pages.search_page("dust"), SEARCH_PAGE)
+        parse_search("https://novels.test/the-lantern-archivist.html", SEARCH_PAGE)
+        warnings.warn("a later parse", XMLParsedAsHTMLWarning)
+        warnings.warn("a later parse", MarkupResemblesLocatorWarning)
+
+    assert [warning.category for warning in caught] == [
+        XMLParsedAsHTMLWarning,
+        MarkupResemblesLocatorWarning,
+    ]
 
 
 @pytest.mark.parametrize(
