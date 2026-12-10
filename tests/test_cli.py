@@ -12,14 +12,16 @@ from ebooklib import epub
 from rich.console import Console
 from support import JPEG, Reply
 
-from lightnovel_get.cli import main
+from lightnovel_get.cli import ConsoleSink, main
 from lightnovel_get.fetch import (
     BotCheckError,
     Fetcher,
     FetchError,
+    HostBusyError,
     LoginWallError,
     NotFoundError,
     RobotsError,
+    Waiting,
 )
 from lightnovel_get.model import Access, ChapterRef, Listed, Novel, Paged
 from lightnovel_get.sources import ParseError
@@ -1142,14 +1144,17 @@ def each_escape_is_from_rich(shown: str) -> bool:
     return ESC not in RICH_CONTROLS.sub("", shown)
 
 
-@pytest.fixture
-def screen(monkeypatch):
+def capture_screen(monkeypatch, width: int):
     terminal = io.StringIO()
 
     def console(**options: object) -> Console:
         options.pop("stderr", None)
         return Console(
-            file=terminal, force_terminal=True, color_system=None, width=200, **options
+            file=terminal,
+            force_terminal=True,
+            color_system=None,
+            width=width,
+            **options,
         )
 
     monkeypatch.setattr("lightnovel_get.cli.Console", console)
@@ -1160,6 +1165,11 @@ def screen(monkeypatch):
         return text
 
     return read
+
+
+@pytest.fixture
+def screen(monkeypatch):
+    return capture_screen(monkeypatch, 200)
 
 
 def test_a_character_that_is_not_printable_reaches_the_screen_as_a_replacement(
@@ -1835,3 +1845,217 @@ def test_a_long_title_in_a_terminal_gives_a_book_and_no_traceback(
     output = capsys.readouterr()
     assert "Traceback" not in output.out + output.err
     assert output.err == ""
+
+
+MARK = ESC + "[2K" + chr(0x9B) + chr(0x202E)
+REPLACED = REPLACEMENT + "[2K" + REPLACEMENT * 2
+
+
+def no_raw_mark(shown: str) -> bool:
+    return (
+        each_escape_is_from_rich(shown)
+        and chr(0x9B) not in shown
+        and chr(0x202E) not in shown
+    )
+
+
+def test_a_title_with_a_control_reaches_each_title_text_as_a_replacement(
+    tmp_path, screen
+):
+    novel = a_novel(title="Dust" + MARK + "Brass")
+    for count in (2, 3, 3):
+        run(FakeSource(novel, count=count), NOVEL_URL, "-o", str(tmp_path))
+
+    shown = screen()
+    title = "Dust" + REPLACED + "Brass"
+    assert no_raw_mark(shown)
+    for text in (
+        f"{title}: 2 chapters to download.\n",
+        f"{title} (in your library): 1 of 3 chapters to download.\n",
+        f"{title}: no new chapters. The book did not change.\n",
+        f"Saved {tmp_path}/Dust[2K{REPLACEMENT * 2}Brass.epub (2 of 2 chapters, ",
+    ):
+        assert text in shown
+
+
+def test_a_path_with_a_control_reaches_each_path_text_as_a_replacement(
+    tmp_path, screen
+):
+    folder = tmp_path / ("out" + MARK)
+    shown_folder = f"{tmp_path}/out{REPLACED}"
+    hours = a_novel(title="Dust and Brass Hours")
+    run(FakeSource(count=4), NOVEL_URL, "-o", str(folder))
+    run(FakeSource(hours, count=4), NOVEL_URL, "-o", str(folder))
+    main(
+        [NOVEL_URL, "-o", str(folder)],
+        make_sources=lambda fetcher: (FakeSource(hours, count=2),),
+        home=tmp_path / "other-library",
+    )
+    (folder / "notes.epub").write_bytes(b"old")
+    code = run(FakeSource(), NOVEL_URL, "-o", str(folder / "notes.epub"))
+
+    shown = screen()
+    assert code == 2
+    assert no_raw_mark(shown)
+    for text in (
+        f"Saved {shown_folder}/Dust and Brass.epub (4 of 4 chapters, ",
+        (
+            f"The book is now at {shown_folder}/Dust and Brass Hours.epub. "
+            f"The old file {shown_folder}/Dust and Brass.epub stays.\n"
+        ),
+        (
+            f"{shown_folder}/Dust and Brass Hours.epub has 4 chapters and the new"
+            " book has 2. The file was not replaced.\n"
+        ),
+        (
+            f"{shown_folder}/notes.epub exists and this tool did not write it for"
+            " this novel.\nGive a different path with -o.\n"
+        ),
+    ):
+        assert text in shown
+
+
+def test_a_library_path_with_a_control_reaches_the_library_text_as_a_replacement(
+    tmp_path, screen
+):
+    home = tmp_path / ("library" + MARK)
+    home.write_text("a file, not a folder")
+
+    code = main([NOVEL_URL], make_sources=lambda fetcher: (FakeSource(),), home=home)
+
+    shown = screen()
+    assert code == 1
+    assert no_raw_mark(shown)
+    assert f"The library {tmp_path}/library{REPLACED}/library.sqlite3 cannot be" in (
+        shown
+    )
+
+
+HOST_URL = "https://fa" + ESC + "c" + chr(0x9B) + chr(0x202E) + "ke.test/dust-and-brass"
+SHOWN_HOST = "fa" + REPLACEMENT + "c" + REPLACEMENT * 2 + "ke.test"
+
+
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (
+            BotCheckError(HOST_URL, "bot check"),
+            f"Chapter 2 stopped the run. {SHOWN_HOST} returned a bot check.",
+        ),
+        (
+            LoginWallError(HOST_URL, "login"),
+            f"Chapter 2 stopped the run. {SHOWN_HOST} asks for a login.",
+        ),
+        (
+            HostBusyError(HOST_URL, "busy"),
+            (
+                "Chapter 2 stopped the run. A second lightnovel-get run uses"
+                f" {SHOWN_HOST} now."
+            ),
+        ),
+        (
+            RobotsError(HOST_URL, "does not permit this address"),
+            (
+                f"Chapter 2 stopped the run. The robots.txt file of {SHOWN_HOST}"
+                " does not permit this address."
+            ),
+        ),
+    ],
+)
+def test_a_host_with_a_control_reaches_each_stop_text_as_a_replacement(
+    tmp_path, screen, error, text
+):
+    source = FakeSource(failures={2: error}, count=3)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    shown = screen()
+    assert code == 1
+    assert no_raw_mark(shown)
+    assert text in shown
+
+
+def test_a_host_with_a_control_reaches_the_layout_text_as_a_replacement(
+    tmp_path, screen
+):
+    failures = {n: ParseError(f"{NOVEL_URL}/{n}", "no text") for n in range(1, 6)}
+    source = FakeSource(a_novel(url=HOST_URL), failures=failures, count=6)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    shown = screen()
+    assert code == 1
+    assert no_raw_mark(shown)
+    assert f"The page layout of {SHOWN_HOST} has probably changed" in shown
+
+
+def test_a_host_with_a_control_reaches_the_wait_text_as_a_replacement():
+    terminal = io.StringIO()
+    console = Console(file=terminal, force_terminal=True, color_system=None, width=80)
+    sink = ConsoleSink(console, console, 1.0)
+
+    sink(Waiting(HOST_URL, 30, "HTTP 429"))
+
+    shown = terminal.getvalue()
+    assert no_raw_mark(shown)
+    assert shown == f"{SHOWN_HOST} asks for a wait of 30 seconds.\n"
+
+
+def test_a_cover_address_with_a_control_reaches_the_warning_percent_encoded(
+    tmp_path, serve, screen
+):
+    server = serve(Reply(status=404))
+    cover = server.url + "/covers/" + MARK + ".png"
+    source = FakeSource(a_novel(cover_url=cover), count=1)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path), "--delay", "0")
+
+    shown = screen()
+    assert code == 0
+    assert no_raw_mark(shown)
+    assert (
+        f"Warning: the book will have no cover. The page {server.url}/covers/"
+        "%1B%5B2K%C2%9B%E2%80%AE.png does not exist." in shown
+    )
+
+
+def test_a_value_that_starts_with_an_escape_and_a_line_clear_is_a_replacement(
+    tmp_path, screen
+):
+    source = FakeSource(a_novel(title=ESC + "[2KDust"), count=1)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    shown = screen()
+    assert code == 0
+    assert ESC + "[2KDust" not in shown
+    assert f"\n{REPLACEMENT}[2KDust: 1 chapter to download.\n" in shown
+
+
+def test_a_value_with_a_space_before_an_escape_and_a_line_clear_is_a_replacement(
+    tmp_path, screen
+):
+    source = FakeSource(a_novel(title=" " + ESC + "[2KDust"), count=1)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    shown = screen()
+    assert code == 0
+    assert ESC + "[2KDust" not in shown
+    assert f"\n {REPLACEMENT}[2KDust: 1 chapter to download.\n" in shown
+
+
+def test_a_long_value_at_the_start_of_a_screen_line_is_a_replacement_at_34_columns(
+    tmp_path, monkeypatch
+):
+    read = capture_screen(monkeypatch, 34)
+    title = "D" * 33 + ESC + "[2KBrass" + ESC + "[2K"
+    source = FakeSource(a_novel(title=title), count=1)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    shown = read()
+    assert code == 0
+    assert ESC + "[2KBrass" not in shown
+    assert each_escape_is_from_rich(shown)
+    assert f"{'D' * 33}{REPLACEMENT}[2KBrass{REPLACEMENT}[2K: 1 chapter" in shown

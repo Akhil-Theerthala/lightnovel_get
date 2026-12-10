@@ -368,9 +368,11 @@ class ConsoleSink:
         )
         if ready.stored:
             text = f"{ready.title} (in your library): {ready.todo} of {ready.total}"
+            count = ready.total
         else:
             text = f"{ready.title}: {ready.todo}"
-        chapters = "chapter" if ready.todo == 1 else "chapters"
+            count = ready.todo
+        chapters = "chapter" if count == 1 else "chapters"
         _say(self._out, f"{text} {chapters} to download{about}.")
         self._start("Chapters", ready.total, ready.stored)
 
