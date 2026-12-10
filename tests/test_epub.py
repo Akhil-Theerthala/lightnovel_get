@@ -840,6 +840,18 @@ def test_a_removed_chapter_of_the_old_book_stays_when_its_next_chapter_is_outsid
             [1, 2, 3, 4, 5, 6, 7, 8, 9],
             id="an-insert-that-left-the-list",
         ),
+        pytest.param(
+            [1, 2, 3, 9, 5, 6, 7, 8],
+            [4],
+            [1, 2, 3, 4, 9, 5, 6, 7, 8],
+            id="an-insert-directly-before-the-chapter",
+        ),
+        pytest.param(
+            [6, 1, 2, 3, 4, 7, 8],
+            [5],
+            [6, 1, 2, 3, 4, 5, 7, 8],
+            id="first-run-was-a-part-the-first-chapter-of-the-list",
+        ),
     ],
 )
 def test_a_chapter_that_left_the_list_keeps_its_place_by_seq(
@@ -851,6 +863,60 @@ def test_a_chapter_that_left_the_list_keeps_its_place_by_seq(
     ] + [stored(None, seq, State.DONE) for seq in unlisted]
 
     book = plan_book(RECORD, rows, texts(rows), ALL, None)
+
+    assert book is not None
+    assert [chapter.file_name for chapter in book.chapters] == [
+        f"chapter-{seq:05d}.xhtml" for seq in expected
+    ]
+
+
+@pytest.mark.parametrize(
+    ("listed", "unlisted", "spec", "keep", "expected"),
+    [
+        pytest.param(
+            [1, 2, 3, 4, 6, 7, 8], [5], "1-4", set(), [1, 2, 3, 4], id="after-the-part"
+        ),
+        pytest.param(
+            [1, 2, 3, 4, 6, 7, 8], [5], "5-7", set(), [5, 6, 7, 8], id="before-the-part"
+        ),
+        pytest.param(
+            [1, 2, 3, 4, 6, 7, 8],
+            [5],
+            "1-4",
+            {5},
+            [1, 2, 3, 4, 5],
+            id="the-old-book-has-it",
+        ),
+        pytest.param(
+            [1, 2, 3, 9, 4, 6, 7, 8],
+            [5],
+            "1-5",
+            set(),
+            [1, 2, 3, 9, 4],
+            id="an-insert-in-the-part",
+        ),
+        pytest.param(
+            [1, 2, 3, 9, 4, 6, 7, 8],
+            [5],
+            "6-8",
+            set(),
+            [5, 6, 7, 8],
+            id="the-part-after-the-insert",
+        ),
+        pytest.param([1, 2, 3], [4, 5], "1-3", set(), [1, 2, 3], id="a-closed-part"),
+        pytest.param([1, 2, 3], [4, 5], "2-", set(), [2, 3, 4, 5], id="an-open-part"),
+    ],
+)
+def test_the_listed_chapter_after_the_place_decides_the_part(
+    listed, unlisted, spec, keep, expected
+):
+    rows = [
+        stored(position, seq, State.DONE)
+        for position, seq in enumerate(listed, start=1)
+    ] + [stored(None, seq, State.DONE) for seq in unlisted]
+    part = ChapterSelection.parse(spec)
+
+    book = plan_book(RECORD, rows, texts(rows), part, None, keep=keep)
 
     assert book is not None
     assert [chapter.file_name for chapter in book.chapters] == [
