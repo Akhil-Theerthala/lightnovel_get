@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import select
 import socket
@@ -224,3 +225,38 @@ def test_robots_status_flag_answers_robots_with_the_status(start_site):
 
     assert get(server, "/robots.txt").status_code == 503
     assert get(server, chapter_path(1)).status_code == 200
+
+
+LAUNCHER = Path(__file__).with_name("live_cli.py")
+
+
+@pytest.mark.parametrize("home", [None, ""])
+def test_the_launcher_stops_with_code_2_before_the_command_when_no_home_is_given(
+    tmp_path, home
+):
+    env = {name: value for name, value in os.environ.items()}
+    env.pop("LIGHTNOVEL_GET_HOME", None)
+    env["HOME"] = str(tmp_path / "user")
+    if home is not None:
+        env["LIGHTNOVEL_GET_HOME"] = home
+
+    done = subprocess.run(
+        [sys.executable, str(LAUNCHER), "--site", "http://192.0.2.1:9", "--"]
+        + ["--version"],
+        check=False,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert done.returncode == 2
+    assert done.stdout == ""
+    assert done.stderr.count("\n") == 1
+    assert "LIGHTNOVEL_GET_HOME" in done.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_test_has_a_home_folder_under_its_tmp_path(tmp_path):
+    assert Path.home().is_relative_to(tmp_path)
+    assert not Path.home().exists()

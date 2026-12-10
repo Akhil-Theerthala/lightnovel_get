@@ -11,9 +11,14 @@ NOT_FOUND = Reply(status=404)
 
 
 @pytest.fixture(autouse=True)
-def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    folder = tmp_path / "home"
+def home(
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    folder = tmp_path_factory.mktemp("library") / "home"
     monkeypatch.setenv("LIGHTNOVEL_GET_HOME", str(folder))
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
     return folder
 
 
