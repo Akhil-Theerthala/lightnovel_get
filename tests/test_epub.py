@@ -783,7 +783,72 @@ def test_a_removed_chapter_of_the_old_book_stays_when_its_next_chapter_is_outsid
 
     assert kept is not None
     assert [chapter.file_name for chapter in kept.chapters] == [
-        f"chapter-{seq:05d}.xhtml" for seq in (3, 1, 2)
+        f"chapter-{seq:05d}.xhtml" for seq in (1, 2, 3)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("listed", "unlisted", "expected"),
+    [
+        pytest.param(
+            [1, 2, 3, 4, 6, 7, 8], [5], [1, 2, 3, 4, 5, 6, 7, 8], id="no-insert"
+        ),
+        pytest.param(
+            [1, 2, 3, 9, 4, 6, 7, 8],
+            [5],
+            [1, 2, 3, 9, 4, 5, 6, 7, 8],
+            id="insert-before-the-place",
+        ),
+        pytest.param(
+            [6, 1, 2, 4, 5], [3], [6, 1, 2, 3, 4, 5], id="insert-at-the-start"
+        ),
+        pytest.param(
+            [6, 1, 2, 3, 4, 5, 8],
+            [7],
+            [6, 1, 2, 3, 4, 5, 7, 8],
+            id="insert-at-the-start-then-new-chapters",
+        ),
+        pytest.param(
+            [1, 2, 3, 4, 5, 11, 12, 13, 14, 15, 6, 7, 9, 10],
+            [8],
+            [1, 2, 3, 4, 5, 11, 12, 13, 14, 15, 6, 7, 8, 9, 10],
+            id="first-run-was-a-part",
+        ),
+        pytest.param(
+            [1, 2, 3, 4, 5, 11, 12, 14, 15, 6, 7, 8, 9, 10],
+            [13],
+            [1, 2, 3, 4, 5, 11, 12, 13, 14, 15, 6, 7, 8, 9, 10],
+            id="first-run-was-a-part-middle",
+        ),
+        pytest.param([2, 3, 4], [1], [1, 2, 3, 4], id="the-first-chapter"),
+        pytest.param([1, 2, 3], [4, 5], [1, 2, 3, 4, 5], id="the-last-chapters"),
+        pytest.param(
+            [1, 2, 3, 6, 7], [4, 5], [1, 2, 3, 4, 5, 6, 7], id="two-next-to-each-other"
+        ),
+        pytest.param(
+            [1, 2, 3, 4, 9, 6], [5], [1, 2, 3, 4, 5, 9, 6], id="a-new-address-there"
+        ),
+        pytest.param(
+            [1, 2, 3, 4, 5, 6, 7, 8],
+            [9],
+            [1, 2, 3, 4, 5, 6, 7, 8, 9],
+            id="an-insert-that-left-the-list",
+        ),
+    ],
+)
+def test_a_chapter_that_left_the_list_keeps_its_place_by_seq(
+    listed, unlisted, expected
+):
+    rows = [
+        stored(position, seq, State.DONE)
+        for position, seq in enumerate(listed, start=1)
+    ] + [stored(None, seq, State.DONE) for seq in unlisted]
+
+    book = plan_book(RECORD, rows, texts(rows), ALL, None)
+
+    assert book is not None
+    assert [chapter.file_name for chapter in book.chapters] == [
+        f"chapter-{seq:05d}.xhtml" for seq in expected
     ]
 
 

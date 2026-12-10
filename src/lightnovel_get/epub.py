@@ -145,19 +145,19 @@ def plan_book(
         (row for row in rows if row.position is None and row.state is State.DONE),
         key=lambda row: row.seq,
     )
-    before: dict[int, list[StoredChapter]] = {}
-    after: list[StoredChapter] = []
+    slots: dict[int, list[StoredChapter]] = {}
     for gone in unlisted:
-        anchor = next((row.seq for row in listed if row.seq > gone.seq), None)
-        (after if anchor is None else before.setdefault(anchor, [])).append(gone)
-    for row in listed:
+        slots.setdefault(_slot(listed, gone.seq), []).append(gone)
+    for index, row in enumerate(listed):
         taken = row.position in wanted or row.seq in keep
-        chosen += [
-            gone for gone in before.get(row.seq, ()) if taken or gone.seq in keep
-        ]
+        chosen += [gone for gone in slots.get(index, ()) if taken or gone.seq in keep]
         if taken:
             chosen.append(row)
-    chosen += [row for row in after if selection.is_open or row.seq in keep]
+    chosen += [
+        row
+        for row in slots.get(len(listed), ())
+        if selection.is_open or row.seq in keep
+    ]
     last = max(
         (index for index, row in enumerate(chosen) if row.state is State.DONE),
         default=-1,
@@ -185,6 +185,17 @@ def plan_book(
             for row in chosen
         ),
         total=record.total,
+    )
+
+
+def _slot(listed: Sequence[StoredChapter], seq: int) -> int:
+    lower = [index for index, row in enumerate(listed) if row.seq < seq]
+    if lower:
+        after = max(lower, key=lambda index: listed[index].seq) + 1
+        if after == len(listed) or listed[after].seq > seq:
+            return after
+    return next(
+        (index for index, row in enumerate(listed) if row.seq > seq), len(listed)
     )
 
 
