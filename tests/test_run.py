@@ -566,6 +566,28 @@ def test_the_total_of_a_full_read_after_a_moved_first_page_is_its_size(run, stor
     assert result.book is not None and result.book.total == 11
 
 
+def test_a_stored_chapter_at_a_new_place_on_a_read_page_makes_a_full_read(run, store):
+    run(FakeSource.of(20, page_size=5), ChapterSelection.parse("6-7"))
+    source = FakeSource.of(20, page_size=5)
+    source.refs[7], source.refs[11] = source.refs[11], source.refs[7]
+
+    result = run(source, ChapterSelection.parse("11-"))
+
+    assert result.stop is None
+    assert source.pages == [3, 2]
+    assert source.requests == numbers(11, 8, 13, 14, 15, 16, 17, 18, 19, 20)
+
+
+def test_chapters_are_fetched_in_list_order_after_an_insert(run, store):
+    run(FakeSource.of(4), ChapterSelection.parse("1-2"))
+    source = FakeSource.of(4)
+    source.refs.insert(1, ref("a"))
+
+    run(source)
+
+    assert source.requests == ["a", "3", "4"]
+
+
 def test_a_repeated_key_is_fetched_one_time_and_later_numbers_move_down(run, store):
     source = FakeSource.of(4)
     source.refs.insert(2, ref(2))

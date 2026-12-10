@@ -25,6 +25,7 @@ from lightnovel_get.fetch import (
     Waiting,
 )
 from lightnovel_get.model import Access, ChapterRef, Listed, Novel, Paged
+from lightnovel_get.run import ListPage
 from lightnovel_get.sources import ParseError
 
 NOVEL_URL = "https://fake.test/dust-and-brass"
@@ -2645,6 +2646,119 @@ def test_a_cover_that_failed_is_tried_again_on_the_next_run(tmp_path, serve, cap
     assert server.paths == ["/robots.txt", "/covers/brass.jpg"] * 2
     book = epub.read_epub(str(tmp_path / "Dust and Brass.epub"))
     assert len(list(book.get_items_of_type(ebooklib.ITEM_COVER))) == 1
+
+
+def test_a_new_cover_address_is_asked_for_when_a_cover_is_stored(
+    tmp_path, serve, capsys
+):
+    server = serve(Reply(body=JPEG), Reply(body=JPEG))
+    first = a_novel(cover_url=server.url + "/covers/brass.jpg")
+    run(FakeSource(first, count=1), NOVEL_URL, "-o", str(tmp_path), "--delay", "0")
+    second = a_novel(cover_url=server.url + "/covers/brass-2.jpg")
+
+    code = run(
+        FakeSource(second, count=1), NOVEL_URL, "-o", str(tmp_path), "--delay", "0"
+    )
+
+    assert code == 0
+    assert server.paths == [
+        "/robots.txt",
+        "/covers/brass.jpg",
+        "/robots.txt",
+        "/covers/brass-2.jpg",
+    ]
+
+
+def test_a_stored_cover_at_the_same_address_is_not_asked_for_again(
+    tmp_path, serve, capsys
+):
+    server = serve(Reply(body=JPEG))
+    novel = a_novel(cover_url=server.url + "/covers/brass.jpg")
+    run(FakeSource(novel, count=1), NOVEL_URL, "-o", str(tmp_path), "--delay", "0")
+
+    code = run(
+        FakeSource(novel, count=2), NOVEL_URL, "-o", str(tmp_path), "--delay", "0"
+    )
+
+    assert code == 0
+    assert server.paths == ["/robots.txt", "/covers/brass.jpg"]
+    book = epub.read_epub(str(tmp_path / "Dust and Brass.epub"))
+    assert len(list(book.get_items_of_type(ebooklib.ITEM_COVER))) == 1
+
+
+def test_a_store_error_before_the_download_shows_its_text_and_returns_1(
+    tmp_path, capsys, monkeypatch
+):
+    from lightnovel_get.store import Store, StoreError
+
+    def broken(self, novel, total, now):
+        raise StoreError(tmp_path / "l", f"The library {tmp_path / 'l'} is locked.")
+
+    monkeypatch.setattr(Store, "save_novel", broken)
+    source = FakeSource(count=2)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert source.chapter_requests == []
+    assert epub_files(tmp_path) == []
+    assert capsys.readouterr().err == f"The library {tmp_path / 'l'} is locked.\n"
+
+
+def test_a_list_page_read_shows_a_bar_with_the_page_count():
+    screen = io.StringIO()
+    sink = ConsoleSink(
+        Console(file=screen, force_terminal=True, width=80),
+        Console(file=io.StringIO()),
+        1.0,
+    )
+
+    sink(ListPage(1, 3))
+    sink(ListPage(2, 3))
+    sink.finish()
+
+    assert "List pages" in screen.getvalue()
+    assert "1/3" in screen.getvalue()
+
+
+def test_a_rerun_with_each_chapter_stored_asks_no_chapters_question(
+    tmp_path, capsys, type_answers
+):
+    run(FakeSource(count=3), NOVEL_URL, "-c", "1-3", "-o", str(tmp_path))
+    capsys.readouterr()
+    type_answers()
+    source = FakeSource(count=3)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.chapter_requests == []
+    assert "Chapters to download:" not in capsys.readouterr().out
+
+
+def test_chapters_with_no_text_and_no_stop_give_only_their_lines(tmp_path, capsys):
+    failures: dict[int, BaseException] = {
+        n: ParseError(f"{NOVEL_URL}/{n}", "no text") for n in (1, 2)
+    }
+
+    code = run(FakeSource(count=2, failures=failures), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert epub_files(tmp_path) == []
+    assert capsys.readouterr().err == (
+        "Chapter 1 has no text on the site.\nChapter 2 has no text on the site.\n"
+    )
+
+
+def test_a_source_error_of_the_novel_page_shows_its_text(tmp_path, capsys):
+    from lightnovel_get.sources import SourceError
+
+    error = SourceError("The site gave no novel for this name.")
+
+    code = run(FakeSource(novel_error=error), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert capsys.readouterr().err == "The site gave no novel for this name.\n"
 
 
 def test_a_middle_list_page_that_does_not_exist_gives_no_hint(tmp_path, capsys):
