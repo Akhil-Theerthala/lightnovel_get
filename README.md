@@ -237,10 +237,11 @@ The tests use invented pages and a server on `127.0.0.1`. They send no request t
 |---|---|
 | `src/lightnovel_get/model.py` | The `Novel`, `ChapterRef`, `Listed`, `Paged`, `Cover`, `State`, and `ChapterSelection` types |
 | `src/lightnovel_get/fetch.py` | The HTTP client with the delay, the retries, the lock for each host name, and the bot check error |
-| `src/lightnovel_get/sources/` | One module for each site, and the `Source` protocol |
+| `src/lightnovel_get/sources/` | One module for each site, and the `Source` and `Searchable` protocols |
 | `src/lightnovel_get/toc.py` | The position of each chapter in a chapter list of pages |
 | `src/lightnovel_get/store.py` | The library: the SQLite file with the novels, the chapters, and the cover |
 | `src/lightnovel_get/run.py` | One run for a novel: the chapter list, the chapter downloads, the stop reasons, and the book write |
+| `src/lightnovel_get/lookup.py` | The text rule for a novel name, and the order of the search results by their title |
 | `src/lightnovel_get/epub.py` | The book plan from the stored chapters, the book path, and the EPUB writer |
 | `src/lightnovel_get/cli.py` | The arguments, the questions, the progress bar, and the texts on the screen |
 
