@@ -100,15 +100,27 @@ def book_identifier(url: str, selection: ChapterSelection) -> str:
 def book_path(output: Path, title: str, selection: ChapterSelection) -> Path:
     if output.suffix.lower() == ".epub" and not output.is_dir():
         return output
-    label = selection.label()
-    suffix = ".epub" if label == "all" else f" ({label}).epub"
-    while not _fits(f"novel{suffix}"):
-        label = label[:-1].rstrip(", -")
-        suffix = f" ({label}\N{HORIZONTAL ELLIPSIS}).epub"
-    stem = _ILLEGAL_IN_FILE_NAMES.sub("", title).strip(" .")
-    while not _fits(f"{stem}{suffix}"):
-        stem = stem[:-1]
+    suffix = _suffix(selection.label())
+    whole = _ILLEGAL_IN_FILE_NAMES.sub("", title).strip(" .")
+    stem = next(
+        whole[:end]
+        for end in range(len(whole), -1, -1)
+        if _fits(f"{whole[:end]}{suffix}")
+    )
     return output / f"{stem.rstrip(' .') or 'novel'}{suffix}"
+
+
+def _suffix(label: str) -> str:
+    if label == "all":
+        return ".epub"
+    whole = f" ({label}).epub"
+    if _fits(f"novel{whole}"):
+        return whole
+    cuts = (
+        f" ({label[:end].rstrip(', -')}\N{HORIZONTAL ELLIPSIS}).epub"
+        for end in range(len(label), -1, -1)
+    )
+    return next(cut for cut in cuts if _fits(f"novel{cut}"))
 
 
 def _fits(name: str) -> bool:
@@ -133,17 +145,24 @@ def plan_book(
         (row for row in rows if row.position is None and row.state is State.DONE),
         key=lambda row: row.seq,
     )
+    before: dict[int, list[StoredChapter]] = {}
+    after: list[StoredChapter] = []
+    for gone in unlisted:
+        anchor = next((row.seq for row in listed if row.seq > gone.seq), None)
+        (after if anchor is None else before.setdefault(anchor, [])).append(gone)
     for row in listed:
         taken = row.position in wanted or row.seq in keep
-        while unlisted and unlisted[0].seq < row.seq:
-            gone = unlisted.pop(0)
-            if taken or gone.seq in keep:
-                chosen.append(gone)
+        chosen += [
+            gone for gone in before.get(row.seq, ()) if taken or gone.seq in keep
+        ]
         if taken:
             chosen.append(row)
-    chosen += [row for row in unlisted if selection.is_open or row.seq in keep]
-    while chosen and chosen[-1].state is not State.DONE:
-        chosen.pop()
+    chosen += [row for row in after if selection.is_open or row.seq in keep]
+    last = max(
+        (index for index, row in enumerate(chosen) if row.state is State.DONE),
+        default=-1,
+    )
+    chosen = chosen[: last + 1]
     if not chosen:
         return None
     novel = record.novel

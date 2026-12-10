@@ -769,6 +769,24 @@ def test_a_removed_chapter_of_the_old_book_stays_after_the_end_of_a_part():
     assert len(fresh.chapters) == 4
 
 
+def test_a_removed_chapter_of_the_old_book_stays_when_its_next_chapter_is_outside_the_part():
+    rows = [
+        stored(1, 5, State.DONE),
+        stored(2, 1, State.DONE),
+        stored(3, 2, State.DONE),
+        stored(None, 3, State.DONE),
+        stored(4, 4, State.DONE),
+    ]
+    part = ChapterSelection.parse("2-3")
+
+    kept = plan_book(RECORD, rows, texts(rows), part, None, keep={2, 3})
+
+    assert kept is not None
+    assert [chapter.file_name for chapter in kept.chapters] == [
+        f"chapter-{seq:05d}.xhtml" for seq in (3, 1, 2)
+    ]
+
+
 @pytest.mark.parametrize("state", [State.PENDING, State.FAILED, State.LOCKED])
 def test_a_removed_chapter_that_is_not_done_gets_no_note_page(state):
     rows = [stored(1, 1, State.DONE), stored(None, 2, state), stored(2, 3, State.DONE)]

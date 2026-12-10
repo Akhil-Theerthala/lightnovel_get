@@ -383,6 +383,19 @@ def test_failure_on_a_middle_chapter_saves_the_done_chapters_and_prints_the_rest
     assert "--chapters" not in output.out + output.err
 
 
+def test_a_busy_host_at_a_chapter_gives_its_own_text_and_no_hint(tmp_path, capsys):
+    error = HostBusyError(f"{NOVEL_URL}/2", "busy")
+    source = FakeSource(failures={2: error}, count=3)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert capsys.readouterr().err.endswith(
+        "Chapter 2 stopped the run. A second lightnovel-get run uses fake.test now."
+        " Wait until it ends, then type the same command again.\n"
+    )
+
+
 def test_the_same_command_after_a_stop_requests_no_chapter_a_second_time(tmp_path):
     error = FetchError(f"{NOVEL_URL}/4", "HTTP 503 (after 4 attempts)")
     first = FakeSource(failures={4: error})

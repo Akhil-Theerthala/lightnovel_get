@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from ebooklib import epub
 
+from lightnovel_get.epub import book_seqs
 from lightnovel_get.fetch import (
     BotCheckError,
     Fetcher,
@@ -760,6 +761,18 @@ def test_a_smaller_book_with_the_same_identifier_does_not_replace_a_larger_one(
     assert warned.text == (
         f"{run.book} has 4 chapters and the new book has 2. The file was not replaced."
     )
+
+
+def test_a_smaller_book_of_another_selection_replaces_a_larger_file(run, store):
+    source = FakeSource.of(4)
+    target = run.out / "brass.epub"
+    run(source, ChapterSelection.parse("1-4"), path=target)
+
+    result = run(source, ChapterSelection.parse("1-2"), path=target)
+
+    assert result.book is not None and result.book.changed
+    assert run.of(Warned) == []
+    assert book_seqs(target) == {1, 2}
 
 
 def test_a_book_with_the_same_number_of_chapters_replaces_the_file(
