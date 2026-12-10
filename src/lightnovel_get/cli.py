@@ -275,7 +275,7 @@ def _report(
         case StoreFailed(error=error):
             _say(err, str(error), style="red")
     book = result.book
-    if book is not None and book.changed:
+    if book is not None and (book.changed or stop is not None):
         chapters = "chapter" if book.total == 1 else "chapters"
         _say(
             out,

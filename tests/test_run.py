@@ -531,6 +531,32 @@ def test_the_total_of_a_full_read_is_the_size_of_its_result(run, store):
     assert result.book is not None and result.book.total == 10
 
 
+class MovedShortPageSource(ShortPageSource):
+    def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
+        novel, _ = super().novel(url)
+        first = (ref(11), *self.refs[:4])
+        return novel, Paged(5, 3, first, (ref(9), ref(10)), self.moved)
+
+    def moved(self, page: int) -> tuple[ChapterRef, ...]:
+        self.pages.append(page)
+        return (ref(5), ref(6), ref(7), ref(8))
+
+
+def test_the_total_of_a_full_read_after_a_moved_first_page_is_its_size(run, store):
+    run(ShortPageSource.of(10))
+    source = MovedShortPageSource.of(10)
+
+    result = run(source)
+
+    (record,) = store.novels()
+    assert record.total == 11
+    (ready,) = run.of(NovelReady)
+    assert ready.total == 11
+    assert source.pages == [2]
+    assert source.requests == ["11"]
+    assert result.book is not None and result.book.total == 11
+
+
 def test_a_repeated_key_is_fetched_one_time_and_later_numbers_move_down(run, store):
     source = FakeSource.of(4)
     source.refs.insert(2, ref(2))

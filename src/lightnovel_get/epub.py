@@ -5,7 +5,8 @@ import json
 import os
 import re
 import zipfile
-from collections.abc import Mapping, Sequence
+import zlib
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from html import escape
 from pathlib import Path
@@ -14,7 +15,7 @@ from xml.etree import ElementTree
 from ebooklib import epub
 
 from lightnovel_get import __version__
-from lightnovel_get.model import ChapterSelection, Cover, State
+from lightnovel_get.model import ChapterSelection, Cover, SelectionError, State
 from lightnovel_get.store import NovelRecord, StoredChapter
 
 _CSS = """\
@@ -34,7 +35,18 @@ _COVER_SIGNATURES = {
 _FORBIDDEN_IN_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _ILLEGAL_IN_FILE_NAMES = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _NAME_BYTES = 255
-_CHAPTER_FILE = re.compile(r"(?:.*/)?chapter-[0-9]+\.xhtml")
+_CHAPTER_FILE = re.compile(r"(?:.*/)?chapter-([0-9]+)\.xhtml")
+_UNREADABLE = (
+    OSError,
+    EOFError,
+    RuntimeError,
+    NotImplementedError,
+    KeyError,
+    zipfile.BadZipFile,
+    zipfile.LargeZipFile,
+    zlib.error,
+    ElementTree.ParseError,
+)
 _DC = "{http://purl.org/dc/elements/1.1/}"
 _NOTES = {
     State.FAILED: "This chapter was not downloaded. The site gave no text for it. "
@@ -90,10 +102,17 @@ def book_path(output: Path, title: str, selection: ChapterSelection) -> Path:
         return output
     label = selection.label()
     suffix = ".epub" if label == "all" else f" ({label}).epub"
-    stem = _ILLEGAL_IN_FILE_NAMES.sub("", title).strip(" .") or "novel"
-    while len(f".{stem}{suffix}.part".encode()) > _NAME_BYTES:
+    while not _fits(f"novel{suffix}"):
+        label = label[:-1].rstrip(", -")
+        suffix = f" ({label}\N{HORIZONTAL ELLIPSIS}).epub"
+    stem = _ILLEGAL_IN_FILE_NAMES.sub("", title).strip(" .")
+    while not _fits(f"{stem}{suffix}"):
         stem = stem[:-1]
     return output / f"{stem.rstrip(' .') or 'novel'}{suffix}"
+
+
+def _fits(name: str) -> bool:
+    return len(f".{name}.part".encode()) <= _NAME_BYTES
 
 
 def plan_book(
@@ -102,6 +121,7 @@ def plan_book(
     cleaned: Mapping[str, str],
     selection: ChapterSelection,
     cover: Cover | None,
+    keep: Collection[int] = frozenset(),
 ) -> Book | None:
     listed = sorted(
         (row for row in rows if row.position is not None),
@@ -110,17 +130,18 @@ def plan_book(
     wanted = set(_resolve(selection, len(listed) and (listed[-1].position or 0)))
     chosen: list[StoredChapter] = []
     unlisted = sorted(
-        (row for row in rows if row.position is None), key=lambda row: row.seq
+        (row for row in rows if row.position is None and row.state is State.DONE),
+        key=lambda row: row.seq,
     )
     for row in listed:
+        taken = row.position in wanted or row.seq in keep
         while unlisted and unlisted[0].seq < row.seq:
-            if row.position in wanted:
-                chosen.append(unlisted[0])
-            unlisted.pop(0)
-        if row.position in wanted:
+            gone = unlisted.pop(0)
+            if taken or gone.seq in keep:
+                chosen.append(gone)
+        if taken:
             chosen.append(row)
-    if selection.is_open:
-        chosen += unlisted
+    chosen += [row for row in unlisted if selection.is_open or row.seq in keep]
     while chosen and chosen[-1].state is not State.DONE:
         chosen.pop()
     if not chosen:
@@ -149,7 +170,10 @@ def plan_book(
 
 
 def _resolve(selection: ChapterSelection, count: int) -> list[int]:
-    return selection.resolve(count) if count else []
+    try:
+        return selection.resolve(count) if count else []
+    except SelectionError:
+        return []
 
 
 def fingerprint(book: Book) -> str:
@@ -166,7 +190,6 @@ def fingerprint(book: Book) -> str:
         book.source_url,
         None if cover is None else [cover.media_type, cover.data.hex()],
         [[chapter.file_name, chapter.title, chapter.body] for chapter in book.chapters],
-        book.total,
     ]
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
@@ -182,12 +205,25 @@ def read_identity(path: Path) -> tuple[str, int] | None:
                 return None
             package = ElementTree.fromstring(archive.read(rootfile.attrib["full-path"]))
             names = archive.namelist()
-    except (OSError, zipfile.BadZipFile, KeyError, ElementTree.ParseError):
+    except _UNREADABLE:
         return None
     identifier = package.findtext(f".//{_DC}identifier")
     if identifier is None:
         return None
     return identifier, sum(1 for name in names if _CHAPTER_FILE.fullmatch(name))
+
+
+def book_seqs(path: Path) -> frozenset[int]:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+    except _UNREADABLE:
+        return frozenset()
+    return frozenset(
+        int(match.group(1))
+        for name in names
+        if (match := _CHAPTER_FILE.fullmatch(name))
+    )
 
 
 class _DeflatedWriter(epub.EpubWriter):

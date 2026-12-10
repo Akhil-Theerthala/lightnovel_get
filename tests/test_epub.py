@@ -14,6 +14,7 @@ from lightnovel_get.epub import (
     Book,
     BookChapter,
     book_path,
+    book_seqs,
     cover_from_bytes,
     fingerprint,
     plan_book,
@@ -645,7 +646,6 @@ def test_fingerprint_changes_with_a_new_chapter_and_with_a_new_cover():
         replace(base, description=""),
         replace(base, source_url="y"),
         replace(base, language="fr"),
-        replace(base, total=41),
         replace(base, chapters=(chapter(1), replace(chapter(2), body="<p>x</p>"))),
         replace(base, chapters=(chapter(1), replace(chapter(2), title="x"))),
         replace(base, chapters=(chapter(1), replace(chapter(2), file_name="x"))),
@@ -654,6 +654,12 @@ def test_fingerprint_changes_with_a_new_chapter_and_with_a_new_cover():
     prints = {fingerprint(book) for book in others}
     assert len(prints) == len(others)
     assert fingerprint(base) not in prints
+
+
+def test_fingerprint_does_not_change_with_the_site_total_that_the_file_does_not_hold():
+    base = a_book(1, 2)
+
+    assert fingerprint(replace(base, total=41)) == fingerprint(base)
 
 
 def test_fingerprint_changes_with_the_package_version(monkeypatch):
@@ -676,3 +682,109 @@ def test_read_identity_of_a_book_and_of_a_text_file(tmp_path):
     assert read_identity(text) is None
     assert read_identity(empty) is None
     assert read_identity(tmp_path / "missing.epub") is None
+
+
+def test_a_selection_label_that_is_too_long_for_a_file_name_is_cut(tmp_path):
+    odd = ChapterSelection.parse(", ".join(str(n) for n in range(1, 400, 2)))
+
+    path = book_path(tmp_path, "Dust", odd)
+
+    assert len(f".{path.name}.part".encode()) <= 255
+    assert path.name.startswith("Dust (1, 3, 5, ")
+    assert path.name.endswith("\N{HORIZONTAL ELLIPSIS}).epub")
+    assert book_path(tmp_path, "Dust", odd) == path
+
+
+def test_a_long_title_and_a_long_label_give_a_name_that_fits(tmp_path):
+    odd = ChapterSelection.parse(", ".join(str(n) for n in range(1, 400, 2)))
+
+    path = book_path(tmp_path, "L" * 300, odd)
+
+    assert len(f".{path.name}.part".encode()) <= 255
+    assert path.name.startswith("L")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("encrypted"),
+        NotImplementedError("method"),
+        zipfile.LargeZipFile("large"),
+        __import__("zlib").error("data"),
+        EOFError("short"),
+    ],
+)
+def test_read_identity_of_a_zip_that_cannot_be_read_is_none(
+    tmp_path, monkeypatch, error
+):
+    book = tmp_path / "book.epub"
+    write_epub(a_book(3), book)
+
+    def fail(self, name, pwd=None):
+        raise error
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", fail)
+
+    assert read_identity(book) is None
+
+
+def test_book_seqs_gives_the_seq_of_each_chapter_file(tmp_path):
+    book = tmp_path / "book.epub"
+    write_epub(a_book(3, 4, 10), book)
+    text = tmp_path / "notes.epub"
+    text.write_text("not a book")
+
+    assert book_seqs(book) == {3, 4, 10}
+    assert book_seqs(text) == frozenset()
+    assert book_seqs(tmp_path / "missing.epub") == frozenset()
+
+
+def test_a_chapter_in_the_old_book_stays_when_the_selection_no_longer_has_it():
+    rows = [stored(n, n, State.DONE) for n in range(1, 6)]
+    moved = [stored(n + 1, n, State.DONE) for n in range(1, 6)] + [
+        stored(1, 6, State.DONE)
+    ]
+    part = ChapterSelection.parse("1-5")
+
+    book = plan_book(RECORD, moved, texts(moved), part, None, keep={1, 2, 3, 4, 5})
+
+    assert book is not None
+    assert [chapter.file_name for chapter in book.chapters] == [
+        f"chapter-{seq:05d}.xhtml" for seq in (6, 1, 2, 3, 4, 5)
+    ]
+    assert plan_book(RECORD, rows, texts(rows), part, None) is not None
+
+
+def test_a_removed_chapter_of_the_old_book_stays_after_the_end_of_a_part():
+    rows = [stored(n, n, State.DONE) for n in range(1, 5)] + [
+        stored(None, 5, State.DONE)
+    ]
+    part = ChapterSelection.parse("1-5")
+
+    kept = plan_book(RECORD, rows, texts(rows), part, None, keep={1, 2, 3, 4, 5})
+    fresh = plan_book(RECORD, rows, texts(rows), part, None)
+
+    assert kept is not None and fresh is not None
+    assert [chapter.file_name for chapter in kept.chapters][-1] == "chapter-00005.xhtml"
+    assert len(fresh.chapters) == 4
+
+
+@pytest.mark.parametrize("state", [State.PENDING, State.FAILED, State.LOCKED])
+def test_a_removed_chapter_that_is_not_done_gets_no_note_page(state):
+    rows = [stored(1, 1, State.DONE), stored(None, 2, state), stored(2, 3, State.DONE)]
+
+    book = plan_book(RECORD, rows, texts(rows), ALL, None)
+
+    assert book is not None
+    assert [chapter.file_name for chapter in book.chapters] == [
+        "chapter-00001.xhtml",
+        "chapter-00003.xhtml",
+    ]
+
+
+def test_a_selection_past_the_stored_list_gives_no_book():
+    rows = [stored(n, n, State.DONE) for n in range(1, 4)]
+
+    assert (
+        plan_book(RECORD, rows, texts(rows), ChapterSelection.parse("9-"), None) is None
+    )

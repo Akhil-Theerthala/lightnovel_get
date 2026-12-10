@@ -7,6 +7,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from lightnovel_get.epub import (
+    book_identifier,
+    book_seqs,
     cover_from_bytes,
     fingerprint,
     plan_book,
@@ -165,7 +167,9 @@ class CoverBlocked(Exception):
 def open_novel(source: Source, url: str, ctx: Context) -> Opened:
     novel, toc = source.novel(url)
     record = ctx.store.save_novel(novel, toc_total(toc), ctx.now())
-    if novel.cover_url and novel.cover_url != record.novel.cover_url:
+    if novel.cover_url and (
+        novel.cover_url != record.novel.cover_url or ctx.store.cover(record.id) is None
+    ):
         cover = _cover(novel.cover_url, novel.url, ctx)
         ctx.store.save_cover(record.id, novel.cover_url, cover)
         record = replace(record, novel=replace(record.novel, cover_url=novel.cover_url))
@@ -419,23 +423,24 @@ def _write_book(
         except ParseError:
             pass
     record = store.novel_at(opened.record.novel.url) or opened.record
-    book = plan_book(record, rows, cleaned, selection, store.cover(novel_id))
+    identity = read_identity(path)
+    own = identity is not None and identity[0] == book_identifier(
+        record.novel.url, selection
+    )
+    keep = book_seqs(path) if own else frozenset()
+    book = plan_book(record, rows, cleaned, selection, store.cover(novel_id), keep)
     if book is None:
         return None
     by_file = {f"chapter-{row.seq:05d}.xhtml": row for row in rows}
     chosen = [by_file[chapter.file_name] for chapter in book.chapters]
     count = sum(row.state is State.DONE for row in chosen)
-    total = len(numbers) + sum(row.position is None for row in chosen)
+    wanted = set(numbers)
+    total = len(wanted) + sum(row.position not in wanted for row in chosen)
     print_ = fingerprint(book)
     remembered = record.book_path == path and record.book_selection == selection
-    if remembered and record.book_fingerprint == print_ and path.exists():
+    if remembered and own and record.book_fingerprint == print_:
         return BookSaved(path, count, total, path.stat().st_size, changed=False)
-    identity = read_identity(path)
-    if (
-        identity is not None
-        and identity[0] == book.identifier
-        and identity[1] > len(book.chapters)
-    ):
+    if identity is not None and own and identity[1] > len(book.chapters):
         ctx.on_event(
             Warned(
                 f"{shown(path)} has {identity[1]} chapters and the new book has"

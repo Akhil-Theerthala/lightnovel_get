@@ -233,10 +233,14 @@ class Fetcher:
             raise FetchError(address.url, reason) from error
         try:
             fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as error:
+        except BlockingIOError as error:
             file.close()
             reason = f"a second lightnovel-get run uses {address.host} now"
             raise HostBusyError(address.url, reason) from error
+        except OSError as error:
+            file.close()
+            reason = f"the lock file {path} cannot be locked: {error.strerror}"
+            raise FetchError(address.url, reason) from error
         self._locks[address.host] = file
 
     def _get(self, url: str) -> requests.Response:

@@ -1,5 +1,7 @@
 import encodings
+import errno
 import itertools
+import os
 import pkgutil
 import random
 import re
@@ -3072,6 +3074,31 @@ def test_two_host_names_do_not_block_each_other(serve, tmp_path):
         "127.0.0.1.lock",
         "localhost.lock",
     ]
+
+
+@pytest.mark.parametrize("number", [errno.ENOLCK, errno.EBADF])
+def test_a_lock_error_that_is_not_a_busy_lock_is_a_fetch_error(
+    serve, tmp_path, monkeypatch, number
+):
+    site = serve(ONE_PAGE)
+    fetcher, _ = quiet_fetcher(lock_dir=tmp_path / "locks")
+
+    def fail(fd, operation):
+        raise OSError(number, os.strerror(number))
+
+    monkeypatch.setattr("lightnovel_get.fetch.fcntl.flock", fail)
+    try:
+        with pytest.raises(FetchError) as raised:
+            fetcher.text(site.url + "/a")
+    finally:
+        fetcher.close()
+
+    assert type(raised.value) is FetchError
+    assert raised.value.reason == (
+        f"the lock file {tmp_path / 'locks' / '127.0.0.1.lock'} cannot be locked:"
+        f" {os.strerror(number)}"
+    )
+    assert site.paths == []
 
 
 def test_two_ports_of_one_host_name_share_one_lock(serve, tmp_path):

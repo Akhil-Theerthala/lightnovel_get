@@ -1519,11 +1519,12 @@ def test_locked_chapters_are_named_with_their_range(tmp_path, capsys):
 def chapter_texts(path: Path) -> list[str]:
     book = epub.read_epub(str(path))
     items = [book.get_item_with_id(item_id) for item_id, _ in book.spine]
-    return [
-        re.search(r"The clock struck (\w+)", item.get_content().decode()).group(1)
+    found = [
+        re.search(r"The clock struck (\w+)", item.get_content().decode())
         for item in items
         if item.get_name().startswith("chapter-")
     ]
+    return [match.group(1) if match else "note" for match in found]
 
 
 def test_inserted_chapters_are_named_and_go_in_their_place(tmp_path, capsys):
@@ -1566,12 +1567,14 @@ def test_removed_chapters_are_named_and_keep_their_place(tmp_path, capsys):
     run(ListSource(list(range(1, 6))), NOVEL_URL, "-o", str(tmp_path))
     capsys.readouterr()
 
-    code = run(ListSource([1, 2, 5]), NOVEL_URL, "-o", str(tmp_path))
+    code = run(ListSource([1, 2, 5, 6]), NOVEL_URL, "-o", str(tmp_path))
 
     assert code == 0
     out = capsys.readouterr().out
     assert "2 chapters are no longer on the site. The book keeps them.\n" in out
-    assert chapter_texts(tmp_path / "Dust and Brass.epub") == ["1", "2", "3", "4", "5"]
+    book = tmp_path / "Dust and Brass.epub"
+    assert chapter_texts(book) == ["1", "2", "3", "4", "5", "6"]
+    assert out.splitlines()[-1].startswith(f"Saved {book} (6 of 6 chapters, ")
 
 
 def test_one_removed_chapter_is_named(tmp_path, capsys):
@@ -2069,3 +2072,132 @@ def test_a_repeated_key_and_a_selection_past_the_end_give_exit_code_0(tmp_path, 
     output = capsys.readouterr()
     assert output.err == ""
     assert output.out.splitlines()[-1].startswith(f"Saved {book} (2 of 2 chapters, ")
+
+
+def test_a_part_keeps_its_last_chapter_after_the_site_inserts_one_before_it(
+    tmp_path, capsys
+):
+    run(ListSource(list(range(1, 9))), NOVEL_URL, "-c", "1-5", "-o", str(tmp_path))
+    source = ListSource([1, 2, "a", 3, 4, 5, 6, 7, 8])
+
+    code = run(source, NOVEL_URL, "-c", "1-5", "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.chapter_requests == ["a"]
+    book = tmp_path / "Dust and Brass (1-5).epub"
+    assert chapter_texts(book) == ["1", "2", "a", "3", "4", "5"]
+
+
+def test_a_part_keeps_its_last_chapter_after_the_site_removes_it(tmp_path, capsys):
+    run(ListSource(list(range(1, 6))), NOVEL_URL, "-c", "1-5", "-o", str(tmp_path))
+    capsys.readouterr()
+
+    code = run(ListSource([1, 2, 3, 4]), NOVEL_URL, "-c", "1-5", "-o", str(tmp_path))
+
+    assert code == 0
+    book = tmp_path / "Dust and Brass (1-5).epub"
+    assert chapter_texts(book) == ["1", "2", "3", "4", "5"]
+    assert "was not replaced" not in capsys.readouterr().err
+
+
+def test_an_open_part_keeps_its_first_chapter_after_the_site_removes_an_earlier_one(
+    tmp_path, capsys
+):
+    run(ListSource(list(range(1, 7))), NOVEL_URL, "-c", "3-", "-o", str(tmp_path))
+    capsys.readouterr()
+
+    code = run(ListSource([2, 3, 4, 5, 6, 7]), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    book = tmp_path / "Dust and Brass (3-).epub"
+    assert chapter_texts(book) == ["3", "4", "5", "6", "7"]
+    assert capsys.readouterr().err == ""
+
+
+def test_a_removed_chapter_that_has_no_text_gets_no_note_in_a_new_book(tmp_path):
+    error = ParseError(f"{NOVEL_URL}/2", "no text")
+    run(ListSource([1, 2, 3], failures={2: error}), NOVEL_URL, "-o", str(tmp_path))
+    assert chapter_texts(tmp_path / "Dust and Brass.epub") == ["1", "note", "3"]
+
+    code = run(ListSource([1, 3]), NOVEL_URL, "-o", str(tmp_path / "new"))
+
+    assert code == 0
+    assert chapter_texts(tmp_path / "new" / "Dust and Brass.epub") == ["1", "3"]
+
+
+def test_a_foreign_file_that_the_owner_lets_the_tool_replace_is_replaced(
+    tmp_path, capsys, type_answers
+):
+    run(FakeSource(count=2), NOVEL_URL, "-o", str(tmp_path))
+    book = tmp_path / "Dust and Brass.epub"
+    book.write_bytes(b"a file of the owner")
+    type_answers("y")
+
+    code = run(FakeSource(count=2), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert chapter_texts(book) == ["1", "2"]
+    out = capsys.readouterr().out
+    assert "Replace it? [y/N]" in out
+    assert f"Saved {book} (2 of 2 chapters, " in out
+    assert "no new chapters" not in out
+
+
+def test_a_locked_chapter_at_the_end_does_not_write_the_book_again(tmp_path, capsys):
+    run(ListSource([1, 2, 3]), NOVEL_URL, "-o", str(tmp_path))
+    book = tmp_path / "Dust and Brass.epub"
+    stamp = book.stat().st_mtime_ns
+    capsys.readouterr()
+    source = ListSource([1, 2, 3, 4])
+    source.locked.add(4)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    assert book.stat().st_mtime_ns == stamp
+    assert capsys.readouterr().out.splitlines()[-2] == (
+        "Dust and Brass: no new chapters. The book did not change."
+    )
+
+
+def test_a_cover_that_failed_is_tried_again_on_the_next_run(tmp_path, serve, capsys):
+    server = serve(Reply(status=404), Reply(body=JPEG))
+    novel = a_novel(cover_url=server.url + "/covers/brass.jpg")
+    run(FakeSource(novel, count=1), NOVEL_URL, "-o", str(tmp_path), "--delay", "0")
+    assert "Warning: the book will have no cover" in capsys.readouterr().err
+
+    code = run(
+        FakeSource(novel, count=2), NOVEL_URL, "-o", str(tmp_path), "--delay", "0"
+    )
+
+    assert code == 0
+    assert server.paths == ["/robots.txt", "/covers/brass.jpg"] * 2
+    book = epub.read_epub(str(tmp_path / "Dust and Brass.epub"))
+    assert len(list(book.get_items_of_type(ebooklib.ITEM_COVER))) == 1
+
+
+def test_a_middle_list_page_that_does_not_exist_gives_no_hint(tmp_path, capsys):
+    error = NotFoundError(f"{NOVEL_URL}?page=2", "HTTP 404")
+    source = PagedSource(page_failure=error)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 1
+    assert capsys.readouterr().err == (
+        f"The page {NOVEL_URL}?page=2 does not exist.\nNothing was saved.\n"
+    )
+
+
+def test_a_new_output_with_no_old_file_says_nothing_of_a_move(tmp_path, capsys):
+    run(FakeSource(count=2), NOVEL_URL, "-o", str(tmp_path / "a"))
+    (tmp_path / "a" / "Dust and Brass.epub").unlink()
+    capsys.readouterr()
+
+    code = run(FakeSource(count=2), NOVEL_URL, "-o", str(tmp_path / "b"))
+
+    assert code == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert output.out.splitlines()[-1].startswith(
+        f"Saved {tmp_path / 'b' / 'Dust and Brass.epub'} (2 of 2 chapters, "
+    )
