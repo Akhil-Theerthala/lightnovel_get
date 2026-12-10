@@ -3,7 +3,8 @@ from __future__ import annotations
 import argparse
 import sys
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
@@ -21,6 +22,7 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 from rich.prompt import Confirm, Prompt
+from rich.status import Status
 from rich.table import Table
 from rich.text import Text
 
@@ -138,7 +140,7 @@ def _run(
             return _usage_error(parser, err, str(error))
         ctx = Context(store, fetcher, sources, sink, lambda: datetime.now(UTC))
         try:
-            with out.status(Text(_printable(f"Loading {url}"))):
+            with sink.loading(url):
                 opened = open_novel(source, url, ctx)
         except CoverBlocked as blocked:
             _say(
@@ -325,17 +327,32 @@ class ConsoleSink:
         self._out = out
         self._err = err
         self._seconds = seconds
-        self._progress: Progress | None = None
+        self._display: Progress | Status | None = None
+        self._held: list[str] = []
         self.ready: NovelReady | None = None
+
+    @contextmanager
+    def loading(self, url: str) -> Iterator[None]:
+        status = self._out.status(Text(_printable(f"Loading {url}")))
+        status.start()
+        self._display = status
+        try:
+            yield
+        finally:
+            self.finish()
 
     def __call__(self, event: Event) -> None:
         match event:
             case Waiting():
                 _say(self._out, explain(event))
             case Warned(text=text):
-                _say(self._err, text, style="yellow")
+                # A write to the error console starts on the line of a live display.
+                if self._display is None:
+                    _say(self._err, text, style="yellow")
+                else:
+                    self._held.append(text)
             case ListPage(page=page, pages=pages):
-                if self._progress is None:
+                if self._display is None:
                     self._start("List pages", pages, 0, transient=True)
                 self._update(page - 1, "")
             case NovelReady():
@@ -348,9 +365,12 @@ class ConsoleSink:
                 self.finish()
 
     def finish(self) -> None:
-        if self._progress is not None:
-            self._progress.stop()
-            self._progress = None
+        if self._display is not None:
+            self._display.stop()
+            self._display = None
+        for text in self._held:
+            _say(self._err, text, style="yellow")
+        self._held.clear()
 
     def _ready(self, ready: NovelReady) -> None:
         position = 0
@@ -390,7 +410,7 @@ class ConsoleSink:
     def _start(
         self, label: str, total: int, done: int, *, transient: bool = False
     ) -> None:
-        self._progress = Progress(
+        progress = Progress(
             TextColumn(label),
             BarColumn(),
             MofNCompleteColumn(),
@@ -400,13 +420,14 @@ class ConsoleSink:
             console=self._out,
             transient=transient,
         )
-        self._progress.add_task("", total=total, completed=done)
-        self._progress.start()
+        progress.add_task("", total=total, completed=done)
+        progress.start()
+        self._display = progress
 
     def _update(self, done: int, title: str) -> None:
-        if self._progress is not None:
-            task = self._progress.task_ids[0]
-            self._progress.update(task, completed=done, description=_printable(title))
+        if isinstance(self._display, Progress):
+            task = self._display.task_ids[0]
+            self._display.update(task, completed=done, description=_printable(title))
 
 
 def _groups(positions: Sequence[int]) -> list[tuple[int, int]]:

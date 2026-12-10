@@ -5,6 +5,7 @@ import functools
 import io
 import re
 import shlex
+import time
 from pathlib import Path
 
 import ebooklib
@@ -25,8 +26,9 @@ from lightnovel_get.fetch import (
     Waiting,
 )
 from lightnovel_get.model import Access, ChapterRef, Listed, Novel, Paged
-from lightnovel_get.run import ListPage
+from lightnovel_get.run import ChapterStored, ListPage, NovelReady, Warned
 from lightnovel_get.sources import ParseError
+from lightnovel_get.store import TocDiff
 
 NOVEL_URL = "https://fake.test/dust-and-brass"
 
@@ -1188,7 +1190,7 @@ def each_escape_is_from_rich(shown: str) -> bool:
     return ESC not in RICH_CONTROLS.sub("", shown)
 
 
-def capture_screen(monkeypatch, width: int):
+def one_terminal(monkeypatch, width: int) -> io.StringIO:
     terminal = io.StringIO()
 
     def console(**options: object) -> Console:
@@ -1202,6 +1204,43 @@ def capture_screen(monkeypatch, width: int):
         )
 
     monkeypatch.setattr("lightnovel_get.cli.Console", console)
+    return terminal
+
+
+TERMINAL_CODES = re.compile(r"\x1b\[([0-9;?]*)([A-Za-z])|\r|\n|[^\x1b\r\n]+|\x1b")
+
+
+def final_screen(stream: str) -> str:
+    """The lines that a terminal shows after it got the stream, for the codes that rich writes."""
+    rows = [""]
+    row = column = 0
+    for match in TERMINAL_CODES.finditer(stream):
+        token, argument, code = match.group(), match.group(1), match.group(2)
+        if token == "\n":
+            row, column = row + 1, 0
+            rows += [""] * (row + 1 - len(rows))
+        elif token == "\r":
+            column = 0
+        elif code == "A":
+            row = max(0, row - int(argument or 1))
+        elif code == "K":
+            rows[row] = "" if argument == "2" else rows[row][:column]
+        elif code is None:
+            line = rows[row].ljust(column)
+            rows[row] = line[:column] + token + line[column + len(token) :]
+            column += len(token)
+    return "".join(line.rstrip() + "\n" for line in rows).rstrip("\n") + "\n"
+
+
+def wait_until_shown(terminal: io.StringIO, text: str) -> None:
+    end = time.monotonic() + 10
+    while text not in terminal.getvalue():
+        assert time.monotonic() < end, f"{text!r} did not reach the terminal in 10 s"
+        time.sleep(0.01)
+
+
+def capture_screen(monkeypatch, width: int):
+    terminal = one_terminal(monkeypatch, width)
 
     def read() -> str:
         text = terminal.getvalue()
@@ -2987,3 +3026,67 @@ def test_a_cover_address_in_the_warning_for_a_file_that_is_no_image_shows_a_repl
         f"Warning: the book will have no cover. The file {server.url}/covers/"
         f"{REPLACED}.png is not a JPEG, PNG, GIF or WebP image.\n" in shown
     )
+
+
+def test_a_cover_warning_is_on_a_line_of_its_own_and_no_loading_text_stays(
+    tmp_path, serve, monkeypatch
+):
+    terminal = one_terminal(monkeypatch, 200)
+    server = serve(Reply(body=b"not an image"))
+    cover = server.url + "/covers/" + MARK + ".png"
+
+    class DrawnSource(FakeSource):
+        def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
+            wait_until_shown(terminal, "Loading")
+            return super().novel(url)
+
+    source = DrawnSource(a_novel(cover_url=cover), count=1)
+
+    code = run(source, NOVEL_URL, "-o", str(tmp_path), "--delay", "0")
+
+    assert code == 0
+    assert no_raw_mark(terminal.getvalue())
+    assert masked(final_screen(terminal.getvalue())) == (
+        f"Warning: the book will have no cover. The file {server.url}/covers/"
+        f"{REPLACED}.png is not a JPEG, PNG, GIF or WebP image.\n"
+        + panel(1)
+        + "Dust and Brass: 1 chapter to download.\n"
+        "Chapters BAR 1/1 T T Chapter 1: Gear 1\n"
+        f"Saved {tmp_path / 'Dust and Brass.epub'} (1 of 1 chapter, SIZE)\n"
+    )
+
+
+def a_ready(total: int) -> NovelReady:
+    return NovelReady("Dust and Brass", total, 0, 0, total, TocDiff((), (), (), 0))
+
+
+@pytest.mark.parametrize(
+    ("events", "shown"),
+    [
+        pytest.param(
+            [ListPage(1, 2), Warned("Warning: one.")],
+            "Warning: one.\n",
+            id="list-pages",
+        ),
+        pytest.param(
+            [a_ready(3), ChapterStored(1, "Gear 1", 1, 3), Warned("Warning: one.")],
+            "Dust and Brass: 3 chapters to download (about 1 minute).\n"
+            "Chapters BAR 1/3 T T Gear 1\n"
+            "Warning: one.\n",
+            id="chapters",
+        ),
+    ],
+)
+def test_a_warning_during_a_bar_comes_on_its_own_line_when_the_bar_ends(events, shown):
+    terminal = io.StringIO()
+    out, err = (
+        Console(file=terminal, force_terminal=True, color_system=None, width=80)
+        for _ in range(2)
+    )
+    sink = ConsoleSink(out, err, 20.0)
+
+    for event in events:
+        sink(event)
+    sink.finish()
+
+    assert masked(final_screen(terminal.getvalue())) == shown
