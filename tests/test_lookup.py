@@ -127,6 +127,10 @@ def test_rank_gives_a_new_list_with_each_hit_and_leaves_its_argument_alone():
     assert rank("lamp oil", tuple(hits)) == ranked
 
 
+def test_rank_keeps_a_hit_whose_title_has_no_word():
+    assert rank("lamp", [hit("!!!"), hit("Lamp")]) == [hit("Lamp"), hit("!!!")]
+
+
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
