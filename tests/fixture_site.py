@@ -9,13 +9,23 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from bs4 import BeautifulSoup
-from novelfull_pages import chapter_page, chapter_path, chapter_title, site
+from novelfull_pages import (
+    DUST_COVER_PATH,
+    chapter_links,
+    chapter_page,
+    chapter_path,
+    chapter_title,
+    dust_site,
+    search_page,
+    site,
+)
 from support import PNG, FixtureServer, Reply
 
 COVER_PATH = "/uploads/thumbs/lantern-archivist.jpg"
+COVER_PATHS = frozenset({COVER_PATH, DUST_COVER_PATH})
 LOGIN_PATH = "/auth/login"
 HTML = {"Content-Type": "text/html; charset=utf-8"}
 CHALLENGE = Reply(
@@ -63,8 +73,10 @@ class FixtureSite:
     ) -> None:
         self._pages = {
             _path(url): _with_bad_title(html, faults.bad_title).encode()
-            for url, html in site(chapters, insert_before).items()
+            for url, html in {**site(chapters, insert_before), **dust_site()}.items()
         }
+        links = chapter_links(chapters, insert_before)
+        self._lantern_latest = links[-1][1] if links else ""
         self._numbers = {
             chapter_path(number): number for number in range(1, chapters + 1)
         }
@@ -89,8 +101,16 @@ class FixtureSite:
             return Reply(status=self._faults.robots_status)
         if number is not None and (fault := self._chapter_fault(number)):
             return fault
-        if path == COVER_PATH and not self._faults.no_cover:
+        if path in COVER_PATHS and not self._faults.no_cover:
             return Reply(body=PNG, headers={"Content-Type": "image/png"})
+        route, _, query = path.partition("?")
+        if route == "/search":
+            keyword = parse_qs(query).get("keyword", [""])[0]
+            page = search_page(keyword, self._lantern_latest)
+            return Reply(
+                body=_with_bad_title(page, self._faults.bad_title).encode(),
+                headers=HTML,
+            )
         if path in self._pages:
             return Reply(body=self._pages[path], headers=HTML)
         return Reply(status=404)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from html import escape
 
 BASE = "https://novels.test"
@@ -131,7 +132,9 @@ def chapter_page(paragraphs: list[str], *, content_id: str = "chapter-content") 
 </body></html>"""
 
 
-def site(chapter_count: int, insert_before: Sequence[int] = ()) -> dict[str, str]:
+def chapter_links(
+    chapter_count: int, insert_before: Sequence[int] = ()
+) -> list[tuple[str, str]]:
     links: list[tuple[str, str]] = []
     for number in range(1, chapter_count + 2):
         links += [
@@ -141,6 +144,11 @@ def site(chapter_count: int, insert_before: Sequence[int] = ()) -> dict[str, str
         ]
         if number <= chapter_count:
             links.append((chapter_path(number), chapter_title(number)))
+    return links
+
+
+def site(chapter_count: int, insert_before: Sequence[int] = ()) -> dict[str, str]:
+    links = chapter_links(chapter_count, insert_before)
     last_page = (len(links) - 1) // PAGE_SIZE + 1
     pages = {
         list_url(page): novel_page(
@@ -164,6 +172,130 @@ def site(chapter_count: int, insert_before: Sequence[int] = ()) -> dict[str, str
             [f"A new lamp burned before shelf {position}.", "Odalys lit it twice."]
         )
     return pages
+
+
+DUST_SLUG = "dust-and-brass"
+DUST_URL = f"{BASE}/{DUST_SLUG}.html"
+DUST_CHAPTERS = 12
+DUST_COVER_PATH = "/uploads/thumbs/dust-and-brass.jpg"
+DUST_INFO_ROWS = """
+      <div><h3>Author:</h3><a href="/author/Wendell+Ashgrove">Wendell Ashgrove</a></div>
+      <div><h3>Genre:</h3><a href="/genre/Adventure">Adventure</a></div>
+      <div><h3>Status:</h3><a href="/status/Completed">Completed</a></div>
+"""
+
+
+def dust_chapter_title(number: int) -> str:
+    return f"Chapter {number}: The Gear of Hour {number}"
+
+
+def dust_chapter_path(number: int) -> str:
+    return f"/{DUST_SLUG}/chapter-{number}.html"
+
+
+def dust_site() -> dict[str, str]:
+    numbers = range(1, DUST_CHAPTERS + 1)
+    pages = {
+        DUST_URL: novel_page(
+            first=0,
+            last=0,
+            title="Dust and Brass",
+            info_rows=DUST_INFO_ROWS,
+            description="<p>A clockmaker rebuilds a city that stopped at noon.</p>",
+            cover=f'<img src="{DUST_COVER_PATH}" alt="Dust and Brass">',
+            links=[(dust_chapter_path(n), dust_chapter_title(n)) for n in numbers],
+        )
+    }
+    for number in numbers:
+        pages[BASE + dust_chapter_path(number)] = chapter_page(
+            [f"Ivo set gear {number} in the tower clock.", f"It turned {number} times."]
+        )
+    return pages
+
+
+@dataclass(frozen=True)
+class SearchRow:
+    title: str
+    path: str
+    author: str = ""
+    latest: str = ""
+
+
+def search_rows(lantern_latest: str = chapter_title(120)) -> tuple[SearchRow, ...]:
+    return (
+        SearchRow(
+            "Lantern of the Archive",
+            "/lantern-of-the-archive.html",
+            "Tomas Reyes",
+            "Chapter 95",
+        ),
+        SearchRow(
+            "The Lantern Archivist",
+            f"/{SLUG}.html",
+            "Mira Okonkwo-Vale",
+            lantern_latest,
+        ),
+        SearchRow(
+            "Dust and Brass",
+            f"/{DUST_SLUG}.html",
+            "Wendell Ashgrove",
+            dust_chapter_title(DUST_CHAPTERS),
+        ),
+    )
+
+
+def search_page(query: str, lantern_latest: str = chapter_title(120)) -> str:
+    """The rule of this invented search: the title holds the query, case ignored."""
+    wanted = query.strip().lower()
+    return results_page(
+        [
+            row
+            for row in search_rows(lantern_latest)
+            if wanted and wanted in row.title.lower()
+        ]
+    )
+
+
+def results_page(rows: Sequence[SearchRow]) -> str:
+    """A result page with an element outside the result rows for each selector that is too wide."""
+    return f"""<!DOCTYPE html>
+<html><head><title>Search</title></head><body>
+<div class="navbar">
+  <span class="author">Site Keeper</span><span class="chapter-text">Chapter 1</span>
+</div>
+<div class="col-truyen-main archive">
+  <div class="list list-truyen col-xs-12">
+    <div class="title-list"><h2>Search results</h2><span class="chapter-text">Latest</span></div>
+    <div class="row heading"><div class="col-xs-7">Title</div><div class="col-xs-2">Chapter</div></div>
+    {"".join(_result_row(row) for row in rows)}
+  </div>
+</div>
+<div class="list list-side">
+  <div class="row">
+    <h3 class="truyen-title"><a href="/a-novel-of-the-week.html" title="A Novel of the Week">A Novel of the Week</a></h3>
+    <span class="author">Side Author</span><span class="chapter-text">Chapter 7</span>
+  </div>
+</div>
+</body></html>"""
+
+
+def _result_row(row: SearchRow) -> str:
+    author = (
+        f'<span class="author"><span class="glyphicon glyphicon-pencil"></span> {escape(row.author)}</span>'
+        if row.author
+        else ""
+    )
+    latest = (
+        f'<a href="{row.path}"><span class="chapter-text">{escape(row.latest)}</span></a>'
+        if row.latest
+        else ""
+    )
+    return f"""
+    <div class="row">
+      <div class="col-xs-3"><img src="/uploads/thumbs/search.jpg" class="cover"></div>
+      <div class="col-xs-7"><h3 class="truyen-title"><a href="{row.path}" title="{escape(row.title)}">{escape(row.title)}</a></h3>{author}</div>
+      <div class="col-xs-2 text-info">{latest}</div>
+    </div>"""
 
 
 def _chapter_list(links: Sequence[tuple[str, str]]) -> str:
