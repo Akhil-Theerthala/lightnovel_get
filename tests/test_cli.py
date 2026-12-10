@@ -1979,11 +1979,13 @@ def test_a_failed_chapter_has_no_note_in_a_file_of_a_different_novel(
 
 
 @pytest.mark.parametrize(
-    ("count", "failures", "err", "rerun"),
+    ("count", "failures", "out", "err", "rerun"),
     [
         pytest.param(
             4,
             {},
+            "Dust and Brass (in your library): 1 of 4 chapters to download.\n"
+            "Chapters BAR 4/4 T T Chapter 4: Gear 4\n",
             "Stopped. 4 of 4 chapters are stored on this computer.\n",
             [],
             id="complete",
@@ -1991,6 +1993,8 @@ def test_a_failed_chapter_has_no_note_in_a_file_of_a_different_novel(
         pytest.param(
             5,
             {5: FetchError(f"{NOVEL_URL}/5", "HTTP 503 (after 4 attempts)")},
+            "Dust and Brass (in your library): 2 of 5 chapters to download.\n"
+            "Chapters BAR 4/5 T T Chapter 4: Gear 4\n",
             "Stopped. 4 of 5 chapters are stored on this computer.\n"
             "To get the other 1 chapter, type the same command again.\n",
             [5],
@@ -1999,7 +2003,7 @@ def test_a_failed_chapter_has_no_note_in_a_file_of_a_different_novel(
     ],
 )
 def test_ctrl_c_in_the_write_of_the_book_keeps_the_old_file_and_returns_130(
-    tmp_path, capsys, monkeypatch, count, failures, err, rerun
+    tmp_path, capsys, monkeypatch, count, failures, out, err, rerun
 ):
     from lightnovel_get.epub import _DeflatedWriter
 
@@ -2027,7 +2031,7 @@ def test_ctrl_c_in_the_write_of_the_book_keeps_the_old_file_and_returns_130(
     assert book.read_bytes() == before
     output = capsys.readouterr()
     assert output.err == err
-    assert "Saved" not in output.out
+    assert masked(output.out) == panel(count) + out
     source = FakeSource(count=count)
 
     assert run(source, NOVEL_URL, "-o", str(tmp_path)) == 0
