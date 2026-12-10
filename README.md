@@ -90,11 +90,13 @@ To get the other 14 chapters, type the same command again with -c 1-50.
 
 When the tool cannot write the book, for example because the disk is full, it shows the reason after the stop text, and no `Saved` line. The stored chapters stay in the library, and the same command writes the book.
 
-When nothing is new, the tool does not write the file again:
+When nothing is new for the book that the library remembers (all chapters, or a selection with no end such as `100-`), the tool does not write the file again:
 
 ```text
 The Lantern Archivist: no new chapters. The book did not change.
 ```
+
+A part with an end, such as `1-50`, is written again by each command that asks for it, with a `Saved` line. The tool does not request its stored chapters again.
 
 A chapter page that does not exist or has no text does not stop the download. At the end of the run, the tool names each such chapter. When the book has a stored chapter after it, the book has a short note in its place:
 
@@ -111,11 +113,13 @@ The site added 1 chapter before chapter 40. The book has it in the correct place
 40 chapters are no longer on the site. The book keeps them.
 ```
 
-Only one `lightnovel-get` run at a time sends requests to a host name. A second run on the same host name stops with exit code 1:
+Of the runs that use one [library folder](#the-library-folder), only one at a time sends requests to a host name. A second such run on the same host name stops with exit code 1:
 
 ```text
 A second lightnovel-get run uses novelfull.com now. Wait until it ends, then type the same command again.
 ```
+
+Two runs with two different library folders, such as two values of `LIGHTNOVEL_GET_HOME`, send requests to one host name at the same time.
 
 For a page or a cover, the tool tries a timeout, a failed connection, HTTP 429, and HTTP 5xx three more times. Before each new try, it waits 1, 2, and then 4 seconds. An HTTP 429 or 503 answer can ask for a different wait in its `Retry-After` header. The tool reads that value as a whole number of seconds, or as one HTTP date in the form `Wed, 21 Oct 2015 07:28:00 GMT` when the `Date` header of the answer is one date in that form too. For each other value, the tool uses its own waits. When the site asks for a wait of more than 0 seconds, the tool waits that time and shows the wait:
 
@@ -169,11 +173,13 @@ A bot check or a login page for the cover from the scheme, host name and port of
 
 The book path does not change when a download stops. All chapters give `<Title>.epub`. A part gives `<Title> (<chapters>).epub`, such as `The Lantern Archivist (1-50).epub`. The tool makes a long title shorter, so that the file name fits the file system.
 
-Before the first chapter request, the tool examines the book path. An EPUB that the tool wrote for the same novel and the same chapters is replaced with no question. The tool does not replace it with a book that has fewer chapters:
+Before the first chapter request, the tool examines the book path. An EPUB that the tool wrote for the same novel and the same chapters is replaced with no question. The tool does not replace it with a book that has fewer chapters with text. A note page in place of a chapter is not a chapter with text. In place of the `Saved` line, the tool then shows:
 
 ```text
 ~/Books/The Lantern Archivist.epub has 412 chapters and the new book has 20. The file was not replaced.
 ```
+
+A file that the tool does not replace for this reason does not change the exit code.
 
 For each other file at the path, the tool asks in a terminal, and the default is No:
 
