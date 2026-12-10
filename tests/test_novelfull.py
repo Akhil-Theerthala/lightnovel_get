@@ -1446,6 +1446,14 @@ def test_parse_search_keeps_a_row_link_whose_path_only_starts_like_the_result_pa
     )
 
 
+def test_parse_search_keeps_a_row_link_whose_path_is_only_parameters():
+    page = result_page(title_row(";x", "Lamp"))
+
+    assert parse_search(page, "https://novels.test/search?keyword=lamp") == (
+        hit("Lamp", "/;x"),
+    )
+
+
 @pytest.mark.parametrize(
     ("href", "hits"),
     [
