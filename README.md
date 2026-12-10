@@ -82,13 +82,27 @@ To get the other 84 chapters, type the same command again.
 
 Type the same command again to continue. The tool does not request a stored chapter a second time, and it gets the chapters that the site added since the last run. The last line comes only after a network failure or Ctrl-C. After a bot check, a login page or a robots.txt rule, try again later.
 
+The library does not remember a selection with an end, such as `1-50`, that you typed at the `Chapters` question. Then the last line names it, so that the same command gets the same chapters:
+
+```text
+To get the other 14 chapters, type the same command again with -c 1-50.
+```
+
+When the tool cannot write the book, for example because the disk is full, it shows the reason after the stop text, and no `Saved` line. The stored chapters stay in the library, and the same command writes the book.
+
 When nothing is new, the tool does not write the file again:
 
 ```text
 The Lantern Archivist: no new chapters. The book did not change.
 ```
 
-A chapter page that does not exist or has no text does not stop the download. The book has a short note in place of that chapter, and a later run tries the chapter again. Five such chapters in a row stop the download, because the page layout of the site has probably changed. The tool does not request a chapter that the site shows as locked. The summary gives the count and the numbers of the locked chapters, and a later run gets them when the site frees them.
+A chapter page that does not exist or has no text does not stop the download. At the end of the run, the tool names each such chapter. When the book has a stored chapter after it, the book has a short note in its place:
+
+```text
+Chapter 37 has no text on the site. The book has a note in its place.
+```
+
+A later run tries the chapter again. Five such chapters in a row stop the download, because the page layout of the site has probably changed. The tool does not request a chapter that the site shows as locked. The summary gives the count and the numbers of the locked chapters, and a later run gets them when the site frees them.
 
 When the site adds a chapter before a stored chapter, or removes a chapter, the book keeps each stored chapter, and the tool tells you:
 
@@ -147,7 +161,7 @@ A bot check or a login page for the cover from the scheme, host name and port of
 | Exit code | Meaning |
 |---|---|
 | 0 | The run reached its end, and no selected chapter failed. Locked chapters do not change this code. |
-| 1 | The download stopped early, or a selected chapter has no text on the site. |
+| 1 | The download stopped early, a selected chapter has no text on the site, or the book file was not written. |
 | 2 | An argument is not valid, or the output file needs an answer and the input is not a terminal. |
 | 130 | You pressed Ctrl-C. |
 
