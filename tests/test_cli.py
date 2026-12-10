@@ -2019,9 +2019,7 @@ def test_a_cover_address_with_a_control_reaches_the_warning_percent_encoded(
     )
 
 
-def test_a_value_that_starts_with_an_escape_and_a_line_clear_is_a_replacement(
-    tmp_path, screen
-):
+def test_a_value_that_starts_with_u001b_and_2k_shows_a_replacement(tmp_path, screen):
     source = FakeSource(a_novel(title=ESC + "[2KDust"), count=1)
 
     code = run(source, NOVEL_URL, "-o", str(tmp_path))
@@ -2032,9 +2030,7 @@ def test_a_value_that_starts_with_an_escape_and_a_line_clear_is_a_replacement(
     assert f"\n{REPLACEMENT}[2KDust: 1 chapter to download.\n" in shown
 
 
-def test_a_value_with_a_space_before_an_escape_and_a_line_clear_is_a_replacement(
-    tmp_path, screen
-):
+def test_a_value_with_a_space_before_u001b_and_2k_shows_a_replacement(tmp_path, screen):
     source = FakeSource(a_novel(title=" " + ESC + "[2KDust"), count=1)
 
     code = run(source, NOVEL_URL, "-o", str(tmp_path))
@@ -2059,3 +2055,17 @@ def test_a_long_value_at_the_start_of_a_screen_line_is_a_replacement_at_34_colum
     assert ESC + "[2KBrass" not in shown
     assert each_escape_is_from_rich(shown)
     assert f"{'D' * 33}{REPLACEMENT}[2KBrass{REPLACEMENT}[2K: 1 chapter" in shown
+
+
+def test_a_repeated_key_and_a_selection_past_the_end_give_exit_code_0(tmp_path, capsys):
+    source = ListSource([1, 2, 2, 3])
+
+    code = run(source, NOVEL_URL, "-c", "2-4", "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.chapter_requests == [2, 3]
+    book = tmp_path / "Dust and Brass (2-4).epub"
+    assert chapter_texts(book) == ["2", "3"]
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert output.out.splitlines()[-1].startswith(f"Saved {book} (2 of 2 chapters, ")
