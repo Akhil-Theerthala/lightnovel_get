@@ -248,7 +248,7 @@ def _read_package(path: Path) -> tuple[ElementTree.Element, list[str]] | None:
 
 def _chapter_files(
     package: ElementTree.Element, names: list[str]
-) -> list[tuple[int, bool]]:
+) -> list[tuple[str, bool]]:
     notes = {
         note
         for meta in package.iter(f"{_OPF}meta")
@@ -256,7 +256,7 @@ def _chapter_files(
         for note in meta.get("content", "").split()
     }
     return [
-        (int(match.group(1)), name.rsplit("/", 1)[-1] in notes)
+        (match.group(1), name.rsplit("/", 1)[-1] in notes)
         for name in names
         if (match := _CHAPTER_FILE.fullmatch(name))
     ]
@@ -277,7 +277,7 @@ def note_seqs(path: Path) -> frozenset[int]:
     read = _read_package(path)
     if read is None:
         return frozenset()
-    return frozenset(seq for seq, note in _chapter_files(*read) if note)
+    return frozenset(int(digits) for digits, note in _chapter_files(*read) if note)
 
 
 def book_seqs(path: Path) -> frozenset[int]:

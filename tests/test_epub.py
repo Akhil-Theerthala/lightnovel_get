@@ -1060,6 +1060,28 @@ def test_note_seqs_leaves_out_a_marked_name_that_the_book_has_no_document_for(
     assert note_seqs(book) == {2, 3}
 
 
+def test_read_identity_counts_a_chapter_file_with_a_number_of_5000_digits(tmp_path):
+    book = tmp_path / "book.epub"
+    with zipfile.ZipFile(book, "w") as archive:
+        archive.writestr(
+            "META-INF/container.xml",
+            '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="EPUB/content.opf"/></rootfiles>'
+            "</container>",
+        )
+        archive.writestr(
+            "EPUB/content.opf",
+            '<package xmlns="http://www.idpf.org/2007/opf">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:identifier>https://novels.test/dust-and-brass.html</dc:identifier>"
+            "</metadata></package>",
+        )
+        archive.writestr("EPUB/chapter-00001.xhtml", "<p>Gear 1 turned.</p>")
+        archive.writestr(f"EPUB/chapter-{'9' * 5000}.xhtml", "<p>Gear turned.</p>")
+
+    assert read_identity(book) == ("https://novels.test/dust-and-brass.html", 2)
+
+
 def test_a_note_page_is_marked_in_the_book_plan():
     rows = [
         stored(1, 1, State.DONE),
