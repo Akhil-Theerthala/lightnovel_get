@@ -581,14 +581,14 @@ def _list_hits(
     rows = [
         (
             str(number),
-            _printable(hit.title)
-            + (" (in your library)" if store.novel_at(hit.url) else ""),
+            _printable(hit.title),
             _printable(", ".join(hit.authors)),
             _printable(hit.latest),
         )
         for number, hit in enumerate(found.hits, 1)
     ]
-    lines = _columns(rows, out.width if interactive else None)
+    marks = [_MARK if store.novel_at(hit.url) else "" for hit in found.hits]
+    lines = _columns(rows, marks, out.width if interactive else None)
     indent = " " * len(_GAPS[0] + rows[-1][0] + _GAPS[1])
     for line, hit in zip(lines, found.hits, strict=True):
         _say(out, line)
@@ -597,26 +597,40 @@ def _list_hits(
 
 
 _GAPS = ("  ", "  ", "    ", "   ")
+_MARK = " (in your library)"
 
 
-def _columns(rows: Sequence[tuple[str, ...]], width: int | None) -> list[str]:
+def _columns(
+    rows: Sequence[tuple[str, ...]], marks: Sequence[str], width: int | None
+) -> list[str]:
     widths = [max(cell_len(row[column]) for row in rows) for column in range(4)]
+    widths[1] = max(cell_len(row[1] + mark) for row, mark in zip(rows, marks))
+    reserve = max(cell_len(mark) for mark in marks)
+
+    def value(column: int) -> int:
+        return widths[column] - (reserve if column == 1 else 0)
+
     if width is not None:
         room = width - sum(len(gap) for gap in _GAPS) - widths[0]
-        while sum(widths[1:]) > room and max(widths[1:]) > 1:
-            widest = max(range(1, 4), key=lambda column: widths[column])
-            widths[widest] -= 1
-    return [
-        "".join(
-            gap + _fit(cell, size) for gap, cell, size in zip(_GAPS, row, widths)
+        while sum(widths[1:]) > room and max(map(value, range(1, 4))) > 1:
+            widths[max(range(1, 4), key=value)] -= 1
+    lines = []
+    for row, mark in zip(rows, marks, strict=True):
+        title = _cut(row[1], widths[1] - cell_len(mark)) + mark
+        cells = (row[0], title, *row[2:])
+        line = "".join(
+            gap + set_cell_size(_cut(cell, size), size)
+            for gap, cell, size in zip(_GAPS, cells, widths)
         ).rstrip()
-        for row in rows
-    ]
+        if width is not None and cell_len(line) > width:
+            line = _cut(line, max(width, 1))
+        lines.append(line)
+    return lines
 
 
-def _fit(text: str, size: int) -> str:
+def _cut(text: str, size: int) -> str:
     if cell_len(text) <= size:
-        return set_cell_size(text, size)
+        return text
     return set_cell_size(text, size - 1) + "\N{HORIZONTAL ELLIPSIS}"
 
 

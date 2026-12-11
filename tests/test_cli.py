@@ -13,6 +13,7 @@ import ebooklib
 import fixture_site
 import pytest
 from ebooklib import epub
+from rich.cells import cell_len
 from rich.console import Console
 from support import JPEG, Reply
 
@@ -4071,6 +4072,275 @@ def test_a_row_is_cut_by_the_cell_width_of_its_printable_text(
     assert run(source, "zzzz", "-c", "1", "-o", str(tmp_path)) == 0
 
     assert capsys.readouterr().out.splitlines()[1] == row
+
+
+SHELF = (
+    a_hit(
+        "The Lantern Archivist",
+        ARCHIVIST_URL,
+        latest="Chapter 120: Shelf 120 of the Archive",
+    ),
+    a_hit(
+        "Lantern of the Archive",
+        ARCHIVE_URL,
+        authors=("Tomas Reyes",),
+        latest="Chapter 95: The Sealed Stacks",
+    ),
+    a_hit(
+        "Dust and Brass",
+        "https://fake.test/dust",
+        authors=("Wendell Ashgrove",),
+        latest="Chapter 12: Brass",
+    ),
+)
+BRASS_FIRST = (
+    a_hit(
+        "Brass",
+        "https://fake.test/brass",
+        authors=("Wendell Ashgrove",),
+        latest="Chapter 12: Brass",
+    ),
+    a_hit(
+        "A Very Long Title Of A Lantern That Has No End At All",
+        ARCHIVE_URL,
+        authors=("Tomas Reyes",),
+        latest="Chapter 95",
+    ),
+)
+
+
+def store_hits(home: Path, hits: tuple[Hit, ...], stored: set[str]) -> None:
+    for hit in hits:
+        if hit.url in stored:
+            stored_novel(home, a_novel(title=hit.title, url=hit.url))
+
+
+def rows_on_a_terminal(capsys, monkeypatch, hits, columns) -> list[str]:
+    monkeypatch.setenv("COLUMNS", str(columns))
+    monkeypatch.setattr("sys.stdin", EndedTerminal(end=EOFError()))
+    source = SearchingSource(results={"lantern": hits})
+
+    assert run(source, "lantern") == 1
+
+    return capsys.readouterr().out.splitlines()[1 : 1 + len(hits)]
+
+
+@pytest.mark.parametrize(
+    ("columns", "rows"),
+    [
+        (
+            100,
+            [
+                (
+                    "  1  The Lantern Archivist (in your library)    Mira Okonkwo-Vale"
+                    "   Chapter 120: Shelf 120 of the A…"
+                ),
+                (
+                    "  2  Lantern of the Archive                     Tomas Reyes"
+                    "         Chapter 95: The Sealed Stacks"
+                ),
+                (
+                    "  3  Dust and Brass                             Wendell Ashgrove"
+                    "    Chapter 12: Brass"
+                ),
+            ],
+        ),
+        (
+            80,
+            [
+                (
+                    "  1  The Lantern Arc… (in your library)    Mira Okonkwo-Vale"
+                    "   Chapter 120: She…"
+                ),
+                (
+                    "  2  Lantern of the Archive                Tomas Reyes"
+                    "         Chapter 95: The …"
+                ),
+                (
+                    "  3  Dust and Brass                        Wendell Ashgrove"
+                    "    Chapter 12: Brass"
+                ),
+            ],
+        ),
+        (
+            60,
+            [
+                "  1  The Lante… (in your library)    Mira Okon…   Chapter 1…",
+                "  2  Lantern of the Archive          Tomas Rey…   Chapter 9…",
+                "  3  Dust and Brass                  Wendell A…   Chapter 1…",
+            ],
+        ),
+        (
+            33,
+            [
+                "  1  … (in your library)    …   …",
+                "  2  Lantern of the Arc…    …   …",
+                "  3  Dust and Brass         …   …",
+            ],
+        ),
+        (
+            32,
+            [
+                "  1  … (in your library)    …  …",
+                "  2  Lantern of the Arc…    …  …",
+                "  3  Dust and Brass         …  …",
+            ],
+        ),
+        (
+            25,
+            [
+                "  1  … (in your library)…",
+                "  2  Lantern of the Arc……",
+                "  3  Dust and Brass     …",
+            ],
+        ),
+        (
+            24,
+            [
+                "  1  … (in your library…",
+                "  2  Lantern of the Arc…",
+                "  3  Dust and Brass    …",
+            ],
+        ),
+    ],
+)
+def test_a_library_hit_keeps_its_whole_mark_when_its_row_is_cut(
+    capsys, monkeypatch, home, columns, rows
+):
+    store_hits(home, SHELF, {ARCHIVIST_URL})
+
+    assert rows_on_a_terminal(capsys, monkeypatch, SHELF, columns) == rows
+
+
+@pytest.mark.parametrize(
+    ("columns", "rows"),
+    [
+        (
+            100,
+            [
+                (
+                    "  1  Brass (in your library)                                  "
+                    "Wendell Ashgrove   Chapter 12: Brass"
+                ),
+                (
+                    "  2  A Very Long Title Of A Lantern That Has No End At All    "
+                    "Tomas Reyes        Chapter 95"
+                ),
+            ],
+        ),
+        (
+            80,
+            [
+                (
+                    "  1  Brass (in your library)                Wendell Ashgrove"
+                    "   Chapter 12: Brass"
+                ),
+                (
+                    "  2  A Very Long Title Of A Lantern Tha…    Tomas Reyes"
+                    "        Chapter 95"
+                ),
+            ],
+        ),
+        (
+            60,
+            [
+                "  1  Brass (in your library)         Wendell A…   Chapter 1…",
+                "  2  A Very Long Title Of A Lant…    Tomas Rey…   Chapter 95",
+            ],
+        ),
+    ],
+)
+def test_a_hit_that_is_not_in_the_library_uses_the_cells_under_the_mark(
+    capsys, monkeypatch, home, columns, rows
+):
+    store_hits(home, BRASS_FIRST, {"https://fake.test/brass"})
+
+    assert rows_on_a_terminal(capsys, monkeypatch, BRASS_FIRST, columns) == rows
+
+
+@pytest.mark.parametrize(
+    ("columns", "rows"),
+    [
+        (
+            100,
+            [
+                (
+                    "  1  The Lantern Archivist (in your library)     Mira Okonkwo-Vale"
+                    "   Chapter 120: Shelf 120 of the …"
+                ),
+                (
+                    "  2  Lantern of the Archive (in your library)    Tomas Reyes"
+                    "         Chapter 95: The Sealed Stacks"
+                ),
+                (
+                    "  3  Dust and Brass (in your library)            Wendell Ashgrove"
+                    "    Chapter 12: Brass"
+                ),
+            ],
+        ),
+        (
+            80,
+            [
+                (
+                    "  1  The Lantern Arc… (in your library)    Mira Okonkwo-Vale"
+                    "   Chapter 120: She…"
+                ),
+                (
+                    "  2  Lantern of the … (in your library)    Tomas Reyes"
+                    "         Chapter 95: The …"
+                ),
+                (
+                    "  3  Dust and Brass (in your library)      Wendell Ashgrove"
+                    "    Chapter 12: Brass"
+                ),
+            ],
+        ),
+        (
+            60,
+            [
+                "  1  The Lante… (in your library)    Mira Okon…   Chapter 1…",
+                "  2  Lantern o… (in your library)    Tomas Rey…   Chapter 9…",
+                "  3  Dust and … (in your library)    Wendell A…   Chapter 1…",
+            ],
+        ),
+    ],
+)
+def test_each_hit_of_the_library_keeps_its_whole_mark(
+    capsys, monkeypatch, home, columns, rows
+):
+    store_hits(home, SHELF, {hit.url for hit in SHELF})
+
+    assert rows_on_a_terminal(capsys, monkeypatch, SHELF, columns) == rows
+
+
+@pytest.mark.parametrize(
+    ("hits", "stored"),
+    [(SHELF, {ARCHIVIST_URL}), (BRASS_FIRST, {"https://fake.test/brass"})],
+)
+def test_no_row_is_wider_than_the_terminal(capsys, monkeypatch, home, hits, stored):
+    store_hits(home, hits, stored)
+    too_wide = []
+    for columns in range(1, 201):
+        shown = rows_on_a_terminal(capsys, monkeypatch, hits, columns)
+        too_wide += [(columns, row) for row in shown if cell_len(row) > columns]
+
+    assert too_wide == []
+
+
+def test_a_wide_library_title_is_cut_inside_and_keeps_its_whole_mark(
+    capsys, monkeypatch, home
+):
+    hits = (
+        a_hit("夜灯" * 5, ARCHIVIST_URL, authors=("Mira",), latest="Chapter 4"),
+        a_hit("Oil", ARCHIVE_URL, authors=("Tomas",), latest="Chapter 9"),
+    )
+
+    store_hits(home, hits, {ARCHIVIST_URL})
+
+    assert rows_on_a_terminal(capsys, monkeypatch, hits, 51) == [
+        "  1  夜灯夜 … (in your library)    Mira    Chapter…",
+        f"  2  {'Oil':<26}    Tomas   Chapter…",
+    ]
 
 
 def test_a_control_in_a_hit_the_text_or_the_query_reaches_the_screen_as_a_replacement(
