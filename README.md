@@ -22,34 +22,54 @@ uv run lightnovel-get --help
 
 ## Download a novel
 
-To answer questions in the terminal, run the command with no arguments:
+Type the name of the novel after the command. You do not need quotes:
 
 ```bash
-lightnovel-get
+lightnovel-get the lantern archivist
 ```
 
-The tool asks for the novel name or the novel address. It shows the title, the author, the status, the genres, and the chapter count. Then it asks which chapters you want and shows a progress bar during the download.
+The tool looks for the name in its library first. The library has each novel that you downloaded before. The name matches a novel when it is equal to the title, or to a text that you typed before for that novel, after these changes: the Unicode form NFKC, lower case, a space for each punctuation mark and symbol, and no `the`, `a` or `an` at the start. When the name matches, the tool sends no search.
 
-To skip the questions, give the values as arguments:
+For each other name, the tool sends the name to the search of each site. A `-` or a `_` in the name becomes a space. When the search gives no result, the tool tries shorter queries from the words of the name. If exactly one result has the title that you typed, the download starts with no question. Each other result gives a numbered list of at most 5 results, and the tool asks which novel you want:
+
+```text
+$ lightnovel-get lantern archivst
+Novelfull has no title "lantern archivst". Results for "lantern":
+  1  The Lantern Archivist    Mira Okonkwo-Vale   Chapter 412
+  2  Lantern of the Archive   Tomas Reyes         Chapter 95
+Which novel? Type a number, or press Enter for 1:
+```
+
+A result that is in your library has `(in your library)` after its title. The library remembers the text that you typed for the novel that you selected. The next time, the same text finds that novel in the library, and the tool sends no search and asks no question.
+
+When the input is not a terminal, the tool cannot ask. It then shows the list with the address of each result under it, and stops with exit code 2. Give the address of the novel in the next command.
+
+When no query gives a result, the tool tells you to examine the spelling or to paste the address of the novel, and stops with exit code 1.
+
+To use the address of the novel page, copy it from your browser. The address can be with or without `https://`:
 
 ```bash
-lightnovel-get "Martial World" --chapters 1-50 --output ~/Books
+lightnovel-get https://novels.example/the-lantern-archivist.html --chapters 100- --output ~/Books
 ```
+
+An address goes to its site with no search, and `--source` has no effect on it.
+
+To search only one site, give its name with `--source`:
 
 ```bash
-lightnovel-get https://novelfull.com/martial-world.html --chapters 100- --output ~/Books/mw-part-2.epub
+lightnovel-get lantern archivst --source novelfull
 ```
 
-When the input is not a terminal, the tool asks no questions. A missing `--chapters` then means all chapters.
+To answer questions in the terminal, run the command with no arguments. The tool asks for the novel name or the novel address. It shows the title, the author, the status, the genres, and the chapter count. Then it asks which chapters you want and shows a progress bar during the download. When the input is not a terminal, a missing `--chapters` means all chapters.
 
 ## Options
 
 | Option | Meaning | Default |
 |---|---|---|
-| `NOVEL` | The novel address, or the novel name as the site writes it. | The tool asks. |
+| `NOVEL` | The novel name, or the novel address. A name can be more than one word, with no quotes. | The tool asks. |
 | `-c`, `--chapters SPEC` | The chapters to download. | `all` |
 | `-o`, `--output PATH` | A directory, or a file path that ends in `.epub`. | The current directory |
-| `--source NAME` | The site to use for a novel name. | `novelfull` |
+| `--source NAME` | Search only this site for a novel name. | Each site |
 | `--delay SECONDS` | The least time from the start of one request to a host name to the start of the next request to that host name. For a host name that is not `localhost`, `127.0.0.1` or `::1`, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. The tool rounds a `Crawl-delay` with a fraction up to whole seconds. A `Crawl-delay` of more than 120 seconds stops the download. | `1.0` |
 | `--version` | Print the version. | |
 
@@ -241,8 +261,8 @@ The tests use invented pages and a server on `127.0.0.1`. They send no request t
 | `src/lightnovel_get/toc.py` | The position of each chapter in a chapter list of pages |
 | `src/lightnovel_get/store.py` | The library: the SQLite file with the novels, the chapters, and the cover |
 | `src/lightnovel_get/run.py` | One run for a novel: the chapter list, the chapter downloads, the stop reasons, and the book write |
-| `src/lightnovel_get/lookup.py` | The text rule for a novel name, the order of the search results by their title, and the shorter queries that `relaxed_queries` makes from the words of a name |
+| `src/lightnovel_get/lookup.py` | `find`, which gives the novel for a typed text: a library novel, an address, a list of search results, or no result. Also the text rule for a novel name, the order of the search results by their title, and the shorter queries that `relaxed_queries` makes from the words of a name |
 | `src/lightnovel_get/epub.py` | The book plan from the stored chapters, the book path, and the EPUB writer |
 | `src/lightnovel_get/cli.py` | The arguments, the questions, the progress bar, and the texts on the screen |
 
-To add a site, write a class in `src/lightnovel_get/sources/` that has the members of the `Source` protocol. Then add the class to `default_sources` in `src/lightnovel_get/sources/__init__.py`. `NovelfullSource` in `src/lightnovel_get/sources/novelfull.py` is the example.
+To add a site, write a class in `src/lightnovel_get/sources/` that has the members of the `Source` protocol. For a search by name, the class also needs the `search` member of the `Searchable` protocol. Then add the class to `default_sources` in `src/lightnovel_get/sources/__init__.py`. `NovelfullSource` in `src/lightnovel_get/sources/novelfull.py` is the example.
