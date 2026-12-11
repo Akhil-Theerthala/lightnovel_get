@@ -30,7 +30,7 @@ lightnovel-get the lantern archivist
 
 The tool looks for the name in its library first. The library has each novel that you downloaded before. The name matches a novel when it is equal to the title, or to a text that you typed before for that novel, after these changes: the Unicode form NFKC, lower case, a space for each punctuation mark and symbol, and no `the`, `a` or `an` at the start. When the name matches, the tool sends no search.
 
-For each other name, the tool sends the name to the search of each site. A `-` or a `_` in the name becomes a space. When the search gives no result, the tool tries shorter queries from the words of the name. If exactly one result has the title that you typed, the download starts with no question. Each other result gives a numbered list of at most 5 results, and the tool asks which novel you want:
+For each other name, the tool sends the name to the search of each site. A `-` or a `_` in the name becomes a space. When the search gives no result, the tool tries shorter queries from the words of the name. If exactly one result has the title that you typed, after the same changes, the tool opens that novel and does not ask which novel you want. Each other result gives a numbered list of at most 5 results, and in a terminal the tool asks which novel you want:
 
 ```text
 $ lightnovel-get lantern archivst
@@ -40,13 +40,13 @@ Novelfull has no title "lantern archivst". Results for "lantern":
 Which novel? Type a number, or press Enter for 1:
 ```
 
-A result that is in your library has `(in your library)` after its title. The library remembers the text that you typed for the novel that you selected. The next time, the same text finds that novel in the library, and the tool sends no search and asks no question.
+A result that is in your library has `(in your library)` after its title. When the page of the novel that you selected opens, the library remembers the text that you typed for that novel. The next time, the same text finds that novel in the library, unless a different library novel has that text as its title, and the tool sends no search and does not ask which novel you want.
 
 When the input is not a terminal, the tool cannot ask. It then shows the list with the address of each result under it, and stops with exit code 2. Give the address of the novel in the next command.
 
 When no query gives a result, the tool tells you to examine the spelling or to paste the address of the novel, and stops with exit code 1.
 
-To use the address of the novel page, copy it from your browser. The address can be with or without `https://`:
+To use the address of the novel page, copy it from your browser. The address of a site of the tool can be with or without `https://`:
 
 ```bash
 lightnovel-get https://novels.example/the-lantern-archivist.html --chapters 100- --output ~/Books
@@ -54,13 +54,15 @@ lightnovel-get https://novels.example/the-lantern-archivist.html --chapters 100-
 
 An address goes to its site with no search, and `--source` has no effect on it.
 
-To search only one site, give its name with `--source`:
+To search only one site, give its name with `--source`. The library match then looks only at the novels of that site:
 
 ```bash
 lightnovel-get lantern archivst --source novelfull
 ```
 
-To answer questions in the terminal, run the command with no arguments. The tool asks for the novel name or the novel address. It shows the title, the author, the status, the genres, and the chapter count. Then it asks which chapters you want and shows a progress bar during the download. When the input is not a terminal, a missing `--chapters` means all chapters.
+To answer questions in the terminal, run the command with no arguments. The tool asks for the novel name or the novel address. A name that has only spaces, `-` and `_` counts as no name. Then the tool asks in a terminal, also again after such an answer, and stops with exit code 2 when the input is not a terminal. The tool shows the title, the author, the status, the genres, the chapter count, and the source of the novel, and a progress bar during the download.
+
+With no `--chapters`, the tool uses the selection of the book that the library remembers for the novel (see [The library folder](#the-library-folder)). When the library remembers no such book, the tool asks which chapters you want if the input is a terminal and the library has no chapter of the novel. In each other case it downloads all chapters.
 
 ## Options
 
