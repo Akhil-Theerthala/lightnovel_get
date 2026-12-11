@@ -130,10 +130,10 @@ def _run(
             return _usage_error(parser, err, f"--chapters: {error}")
 
     text = " ".join(args.novel)
-    if not args.novel:
+    if not full_query(text):
         if not interactive:
             return _usage_error(parser, err, "give a novel name or a novel address")
-        while not text:
+        while not full_query(text):
             text = Prompt.ask("Novel name or address", console=out).strip()
     try:
         text.encode("utf-8")

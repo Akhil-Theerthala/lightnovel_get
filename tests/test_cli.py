@@ -1026,6 +1026,46 @@ def test_terminal_prompts_for_the_novel_and_the_chapters(
     assert "'9-3' is not valid" in output.err
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [[""], ["   "], ["--", "---"], ["--", "-_ -"], ["-", "_"]],
+)
+def test_a_text_with_no_character_for_a_query_is_no_novel_with_no_terminal(
+    capsys, monkeypatch, home, argv
+):
+    monkeypatch.setenv("COLUMNS", "200")
+    source = SearchingSource(results={"": (a_hit("Dust and Brass"),)})
+
+    code = run(source, *argv)
+
+    assert code == 2
+    assert source.queries == []
+    assert source.novel_requests == []
+    assert not home.exists()
+    assert capsys.readouterr() == (
+        "",
+        f"{USAGE_LINE}lightnovel-get: error: give a novel name or a novel address\n",
+    )
+
+
+def test_a_text_with_no_character_for_a_query_asks_for_the_novel_again(
+    capsys, home, type_answers
+):
+    source = SearchingSource()
+    type_answers("---", "", "_ _", "lantern")
+
+    code = run(source, "--", "---")
+
+    assert code == 1
+    assert source.queries == ["lantern"]
+    output = capsys.readouterr()
+    assert output.out.count("Novel name or address: ") == 4
+    assert output.err == (
+        'Fake has no novel that matches "lantern". Examine the spelling,'
+        " or paste the address of the novel from your browser.\n"
+    )
+
+
 def test_terminal_asks_again_for_a_selection_past_the_last_chapter(
     tmp_path, capsys, monkeypatch, type_answers
 ):
