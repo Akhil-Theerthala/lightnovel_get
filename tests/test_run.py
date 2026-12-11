@@ -91,9 +91,6 @@ class FakeSource:
     def matches(self, url: str) -> bool:
         return url.startswith("https://fake.test/")
 
-    def url_for(self, name: str) -> str:
-        return NOVEL_URL
-
     def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
         novel = Novel(
             title=self.title,

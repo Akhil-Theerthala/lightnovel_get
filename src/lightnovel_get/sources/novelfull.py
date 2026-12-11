@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -25,8 +24,6 @@ MAX_LIST_PAGES = 10000
 
 _REMOVED_TAGS = ("script", "style", "ins", "iframe", "noscript", "img")
 _SITE_NOTICE = "report chapter"
-_APOSTROPHES = re.compile("['\u2019]")
-_NOT_SLUG = re.compile(r"[^a-z0-9]+")
 
 
 class _ContentOrTemplate(SoupStrainer):
@@ -66,10 +63,6 @@ class NovelfullSource:
 
     def matches(self, url: str) -> bool:
         return _host(url) == _host(self._base_url)
-
-    def url_for(self, name: str) -> str:
-        slug = _NOT_SLUG.sub("-", _APOSTROPHES.sub("", name.casefold())).strip("-")
-        return f"{self._base_url}/{slug}.html"
 
     def novel(self, url: str) -> tuple[Novel, Paged]:
         url = _canonical(url, self._base_url)

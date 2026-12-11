@@ -74,9 +74,6 @@ class FakeSource:
     def matches(self, url: str) -> bool:
         return url.startswith("https://fake.test/")
 
-    def url_for(self, name: str) -> str:
-        return "https://fake.test/" + name.lower().replace(" ", "-")
-
     def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
         self.novel_requests.append(url)
         if self._novel_error is not None:
@@ -106,9 +103,6 @@ class OtherSource(FakeSource):
 
     def matches(self, url: str) -> bool:
         return url.startswith("https://other.test/")
-
-    def url_for(self, name: str) -> str:
-        return "https://other.test/" + name.lower().replace(" ", "_")
 
 
 class Terminal(io.StringIO):

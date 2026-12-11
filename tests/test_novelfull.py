@@ -693,24 +693,14 @@ def test_matches_compares_the_host(url, expected):
     assert source.matches(url) is expected
 
 
-@pytest.mark.parametrize(
-    ("name", "slug"),
-    [
-        ("The Lantern Archivist", "the-lantern-archivist"),
-        ("  the   LANTERN archivist ", "the-lantern-archivist"),
-        ("Odalys's Lamp: A Tale", "odalyss-lamp-a-tale"),
-    ],
-)
-def test_url_for_builds_the_novel_address_from_a_name(name, slug):
-    source, _ = source_with({})
-
-    assert source.url_for(name) == f"{pages.BASE}/{slug}.html"
+def test_a_source_makes_no_address_from_a_novel_name():
+    assert not hasattr(Source, "url_for")
+    assert not hasattr(NovelfullSource, "url_for")
 
 
-def test_registry_finds_a_source_by_address_and_by_name():
+def test_registry_finds_a_source_by_an_address_and_by_the_source_name():
     sources = default_sources(FakeFetcher({}))
 
-    assert sources[0].url_for("Some Novel") == "https://novelfull.com/some-novel.html"
     assert (
         source_for("https://www.novelfull.com/some-novel.html", sources) is sources[0]
     )

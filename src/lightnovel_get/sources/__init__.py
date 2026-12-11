@@ -42,10 +42,6 @@ class Source(Protocol):
         """Tell if the address belongs to this site."""
         ...
 
-    def url_for(self, name: str) -> str:
-        """Give the novel address for a novel name that the user typed."""
-        ...
-
     def novel(self, url: str) -> tuple[Novel, Toc]:
         """Raises FetchError or ParseError."""
         ...
