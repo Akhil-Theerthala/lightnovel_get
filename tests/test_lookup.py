@@ -382,7 +382,7 @@ def test_a_source_name_that_is_not_a_source_is_refused_with_no_call_of_the_libra
 
 def test_a_source_name_that_is_not_a_source_is_refused_before_the_library(library):
     log: list[str] = []
-    stored(library, "The Lantern Archivist")
+    stored(library, "The Lantern Archivist", "nowhere")
     sources = (SearchSource(log=log), SearchSource(name="other", log=log))
 
     with pytest.raises(SourceError) as refused:
@@ -482,7 +482,7 @@ def test_one_exact_hit_is_used_with_no_question(library, titles, exact):
     assert log == ["novelfull: the lantern archivist"]
 
 
-def test_one_exact_hit_of_a_later_source_opens_with_that_source(library):
+def test_one_exact_hit_of_the_second_source_opens_with_that_source(library):
     sources = (
         SearchSource({"lantern archivist": ["Lantern Archive"]}),
         SearchSource({"lantern archivist": ["Lantern Archivist"]}, name="other"),

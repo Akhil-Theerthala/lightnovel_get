@@ -1082,9 +1082,7 @@ def test_novel_for_gives_a_title_match_first_and_then_the_novel_stored_first(
     assert all_rows(home) == before
 
 
-def test_novel_for_gives_the_first_of_two_titles_also_when_the_first_is_on_a_later_site(
-    store,
-):
+def test_novel_for_gives_the_novel_stored_first_whatever_its_source(store):
     first = store.save_novel(
         a_novel("The Lantern Archivist", "https://other.test/lantern.html", "other"),
         3,

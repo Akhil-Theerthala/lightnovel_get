@@ -3638,7 +3638,7 @@ def test_an_answer_that_utf_8_cannot_encode_is_a_usage_error(
 
 
 def test_a_source_name_that_is_not_a_source_is_refused_before_the_library(capsys, home):
-    stored_novel(home)
+    stored_novel(home, a_novel(source="nowhere"))
     source, other = SearchingSource(), OtherSearchingSource()
 
     code = run(source, "dust", "and", "brass", "--source", "nowhere", others=(other,))
@@ -4157,6 +4157,42 @@ def test_the_search_shows_a_status_line_that_does_not_stay(tmp_path, monkeypatch
 
     assert code == 0
     assert "Searching" not in final_screen(terminal.getvalue())
+
+
+class FetchedSearchSource(SearchingSource):
+    def __init__(self, fetcher: Fetcher, address: str) -> None:
+        super().__init__()
+        self._fetcher = fetcher
+        self._address = address
+
+    def search(self, query: str) -> tuple[Hit, ...]:
+        self._fetcher.text(self._address)
+        return super().search(query)
+
+
+def test_a_wait_that_the_site_asks_for_during_the_search_is_shown(
+    serve, capsys, monkeypatch
+):
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        "lightnovel_get.cli.Fetcher", functools.partial(Fetcher, sleep=sleeps.append)
+    )
+    server = serve(
+        Reply(status=429, headers={"Retry-After": "1"}),
+        Reply(body=b"<p>No result.</p>"),
+    )
+
+    code = main(
+        ["zzzz", "--delay", "0"],
+        make_sources=lambda fetcher: (
+            FetchedSearchSource(fetcher, server.url + "/search"),
+        ),
+    )
+
+    assert code == 1
+    assert server.paths == ["/robots.txt", "/search", "/search"]
+    assert sleeps == [1.0]
+    assert capsys.readouterr().out == "127.0.0.1 asks for a wait of 1 second.\n"
 
 
 def test_a_misspelled_name_on_the_local_site_sends_three_queries_and_returns_2(
