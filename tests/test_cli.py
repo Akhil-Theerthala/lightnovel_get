@@ -5,6 +5,7 @@ import functools
 import io
 import re
 import shlex
+import sqlite3
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -3996,22 +3997,63 @@ def test_the_typed_text_finds_the_selected_novel_in_the_next_run(
     assert source.novel_requests == [ARCHIVE_URL, NOVEL_URL]
 
 
-def test_a_selected_hit_whose_page_does_not_exist_is_not_remembered(
-    tmp_path, capsys, type_answers
+def test_the_library_remembers_the_typed_text_and_not_the_query_of_the_hits(
+    tmp_path, type_answers
 ):
-    missing = SearchingSource(
-        results=LANTERN, novel_error=NotFoundError(ARCHIVIST_URL, "HTTP 404")
-    )
-    type_answers("1")
-
-    assert run(missing, "lantern", "-c", "1", "-o", str(tmp_path)) == 1
-    assert capsys.readouterr().err == f"The page {ARCHIVIST_URL} does not exist.\n"
-
     source = SearchingSource(results=LANTERN)
+    type_answers("2")
+
+    first = run(source, "lantern", "archivst", "-c", "1", "-o", str(tmp_path))
+    second = run(source, "lantern", "archivst", "-c", "2", "-o", str(tmp_path))
+
+    assert (first, second) == (0, 0)
+    assert source.queries == ["lantern archivst", "archivst", "lantern"]
+
     type_answers("1")
 
-    assert run(source, "lantern", "-c", "1", "-o", str(tmp_path)) == 0
-    assert source.queries == ["lantern"]
+    assert run(source, "lantern", "-c", "3", "-o", str(tmp_path)) == 0
+    assert source.queries == ["lantern archivst", "archivst", "lantern", "lantern"]
+
+
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (
+            NotFoundError(ARCHIVIST_URL, "HTTP 404"),
+            f"The page {ARCHIVIST_URL} does not exist.",
+        ),
+        (
+            FetchError(ARCHIVIST_URL, "HTTP 503 (after 4 attempts)"),
+            f"The request for {ARCHIVIST_URL} failed: HTTP 503 (after 4 attempts).",
+        ),
+    ],
+)
+def test_a_selected_hit_whose_page_fails_is_not_remembered(
+    tmp_path, capsys, monkeypatch, home, type_answers, error, text
+):
+    archivist = a_novel(title="The Lantern Archivist", url=ARCHIVIST_URL)
+    assert (
+        run(FakeSource(archivist), ARCHIVIST_URL, "-c", "1", "-o", str(tmp_path)) == 0
+    )
+    capsys.readouterr()
+
+    failing = SearchingSource(archivist, results=LANTERN, novel_error=error)
+    type_answers("1")
+
+    assert run(failing, "lantern", "-c", "1", "-o", str(tmp_path)) == 1
+    assert failing.novel_requests == [ARCHIVIST_URL]
+    assert capsys.readouterr().err == text + "\n"
+    db = sqlite3.connect(home / "library.sqlite3")
+    try:
+        assert db.execute("SELECT * FROM alias").fetchall() == []
+    finally:
+        db.close()
+
+    again = SearchingSource(archivist, results=LANTERN)
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+
+    assert run(again, "lantern") == 2
+    assert again.queries == ["lantern"]
 
 
 @pytest.mark.parametrize(
