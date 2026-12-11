@@ -1620,6 +1620,32 @@ def test_hit_keeps_letters_that_are_not_ascii_in_each_value():
     )
 
 
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        (
+            '<h3 class="truyen-title"><a href="/attribute.html" title="Lamp\x00Oil">Lamp</a></h3>',
+            hit("Lamp\ufffdOil", "/attribute.html"),
+        ),
+        (
+            '<h3 class="truyen-title"><a href="/link-text.html">Lamp\x00Oil</a></h3>',
+            hit("Lamp\ufffdOil", "/link-text.html"),
+        ),
+        (
+            title_row("/author.html", "Lamp") + '<span class="author">A\x00B</span>',
+            hit("Lamp", "/author.html", ("A\ufffdB",)),
+        ),
+        (
+            title_row("/latest.html", "Lamp")
+            + '<span class="chapter-text">C\x003</span>',
+            hit("Lamp", "/latest.html", (), "C\ufffd3"),
+        ),
+    ],
+)
+def test_hit_has_u_fffd_in_place_of_u_0000_in_each_value(row, expected):
+    assert parse_search(result_page(row), SEARCH_PAGE) == (expected,)
+
+
 @pytest.fixture
 def local_source(tmp_path):
     servers: list[fixture_site.FixtureServer] = []
