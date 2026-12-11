@@ -3785,7 +3785,7 @@ def test_one_hit_that_is_not_exact_asks_the_question(tmp_path, capsys, type_answ
     assert source.novel_requests == [ARCHIVIST_URL]
     assert capsys.readouterr().out.splitlines()[:3] == [
         'Results for "lantern archivst":',
-        "  1  The Lantern Archivist   Mira Okonkwo-Vale   Chapter 412",
+        "  1  The Lantern Archivist    Mira Okonkwo-Vale   Chapter 412",
         "Which novel? Type a number, or press Enter for 1: " + panel_top(),
     ]
 
@@ -3806,8 +3806,8 @@ def test_two_hits_ask_a_numbered_question(tmp_path, screen, type_answers):
     shown = screen()
     assert final_screen(shown).splitlines()[:3] == [
         'Fake has no title "lantern archivst". Results for "lantern":',
-        "  1  The Lantern Archivist    Mira Okonkwo-Vale   Chapter 412",
-        "  2  Lantern of the Archive   Tomas Reyes         Chapter 95",
+        "  1  The Lantern Archivist     Mira Okonkwo-Vale   Chapter 412",
+        "  2  Lantern of the Archive    Tomas Reyes         Chapter 95",
     ]
     assert "\nWhich novel? Type a number, or press Enter for 1: " in shown
 
@@ -3968,9 +3968,9 @@ def test_two_hits_with_no_terminal_return_2_and_list_them(capsys):
     assert capsys.readouterr() == (
         (
             'Fake has no title "lantern archivst". Results for "lantern":\n'
-            "  1  The Lantern Archivist    Mira Okonkwo-Vale   Chapter 412\n"
+            "  1  The Lantern Archivist     Mira Okonkwo-Vale   Chapter 412\n"
             f"     {ARCHIVIST_URL}\n"
-            "  2  Lantern of the Archive   Tomas Reyes         Chapter 95\n"
+            "  2  Lantern of the Archive    Tomas Reyes         Chapter 95\n"
             f"     {ARCHIVE_URL}\n"
         ),
         "Give the address of the novel.\n",
@@ -3987,7 +3987,7 @@ def test_a_list_with_no_terminal_cuts_and_wraps_nothing(capsys, monkeypatch):
     assert run(source, "lantern") == 2
 
     assert capsys.readouterr().out.splitlines()[1:] == [
-        f"  1  {title.strip()}   Mira Okonkwo-Vale   Chapter 12",
+        f"  1  {title.strip()}    Mira Okonkwo-Vale   Chapter 12",
         f"     {ARCHIVIST_URL}/{'x' * 60}",
     ]
 
@@ -4005,7 +4005,7 @@ def test_a_library_novel_comes_first_with_a_mark(capsys, home):
         'Fake has no title "dust brass". Results for "dust":',
         "  1  Old Gears (in your library)",
         f"     {NOVEL_URL}",
-        f"  2  {'Dust':<27}   Mira Okonkwo-Vale   Chapter 12",
+        f"  2  {'Dust':<27}    Mira Okonkwo-Vale   Chapter 12",
         "     https://fake.test/dust",
     ]
 
@@ -4013,22 +4013,22 @@ def test_a_library_novel_comes_first_with_a_mark(capsys, home):
 def test_the_rows_are_cut_to_the_width_of_the_terminal(
     tmp_path, capsys, monkeypatch, type_answers
 ):
-    monkeypatch.setenv("COLUMNS", "40")
+    monkeypatch.setenv("COLUMNS", "41")
     source = SearchingSource(results=LANTERN)
     type_answers("1")
 
     assert run(source, "lantern", "-c", "1", "-o", str(tmp_path)) == 0
 
     assert capsys.readouterr().out.splitlines()[1:3] == [
-        "  1  The Lant\u2026   Mira Okon\u2026   Chapter 4\u2026",
-        "  2  Lantern \u2026   Tomas Rey\u2026   Chapter 95",
+        "  1  The Lant\u2026    Mira Okon\u2026   Chapter 4\u2026",
+        "  2  Lantern \u2026    Tomas Rey\u2026   Chapter 95",
     ]
 
 
 def test_a_wide_character_is_cut_by_its_cell_width(
     tmp_path, capsys, monkeypatch, type_answers
 ):
-    monkeypatch.setenv("COLUMNS", "30")
+    monkeypatch.setenv("COLUMNS", "31")
     wide = a_hit("\u591c\u706f" * 10, ARCHIVIST_URL, authors=(), latest="")
     source = SearchingSource(results={"lantern": (wide, ARCHIVE)})
     type_answers("1")
@@ -4037,7 +4037,7 @@ def test_a_wide_character_is_cut_by_its_cell_width(
 
     lines = capsys.readouterr().out.splitlines()[1:3]
     assert lines == [
-        "  1  Lante\u2026   Tomas\u2026   Chapte\u2026",
+        "  1  Lante\u2026    Tomas\u2026   Chapte\u2026",
         "  2  \u591c\u706f \u2026",
     ]
 
@@ -4046,13 +4046,13 @@ def test_a_wide_character_is_cut_by_its_cell_width(
     ("columns", "hit", "row"),
     [
         (
-            "28",
+            "29",
             a_hit("Lamp", authors=("Mira",), latest="Chapter\x07\x1b\u202e"),
-            "  1  Lamp   Mira   Chapter\ufffd\u2026",
+            "  1  Lamp    Mira   Chapter\ufffd\u2026",
         ),
-        ("14", ARCHIVIST, "  1  \u2026   \u2026   \u2026"),
+        ("15", ARCHIVIST, "  1  \u2026    \u2026   \u2026"),
         (
-            "17",
+            "18",
             a_hit("\u591c\u706f\u591c\u706f", authors=(), latest=""),
             "  1  \u591c\u706f \u2026",
         ),
@@ -4088,9 +4088,9 @@ def test_a_control_in_a_hit_the_text_or_the_query_reaches_the_screen_as_a_replac
 
     assert capsys.readouterr().out.splitlines() == [
         f'Fake has no title "zz{shown} lamp{shown}". Results for "lamp{shown}":',
-        f"  1  Lamp{shown}   Mira{shown}, Vale{shown}    Chapter{shown}",
+        f"  1  Lamp{shown}    Mira{shown}, Vale{shown}    Chapter{shown}",
         f"     {ARCHIVIST_URL}{shown}",
-        "  2  Oil       Mira Okonkwo-Vale   Chapter 12",
+        "  2  Oil        Mira Okonkwo-Vale   Chapter 12",
         f"     {ARCHIVE_URL}",
     ]
 

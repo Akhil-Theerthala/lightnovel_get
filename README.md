@@ -35,8 +35,8 @@ For each other name, the tool sends the name to the search of each site. A `-` o
 ```text
 $ lightnovel-get lantern archivst
 Novelfull has no title "lantern archivst". Results for "lantern":
-  1  The Lantern Archivist    Mira Okonkwo-Vale   Chapter 412
-  2  Lantern of the Archive   Tomas Reyes         Chapter 95
+  1  The Lantern Archivist     Mira Okonkwo-Vale   Chapter 412
+  2  Lantern of the Archive    Tomas Reyes         Chapter 95
 Which novel? Type a number, or press Enter for 1:
 ```
 

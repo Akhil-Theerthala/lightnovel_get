@@ -596,7 +596,7 @@ def _list_hits(
             _say(out, indent + hit.url)
 
 
-_GAPS = ("  ", "  ", "   ", "   ")
+_GAPS = ("  ", "  ", "    ", "   ")
 
 
 def _columns(rows: Sequence[tuple[str, ...]], width: int | None) -> list[str]:
