@@ -4514,7 +4514,7 @@ def test_a_wide_library_title_is_cut_inside_and_keeps_its_whole_mark(
 
 def test_a_wide_value_in_each_column_is_measured_by_its_cells(capsys, monkeypatch):
     hits = (
-        a_hit("Lamp", ARCHIVE_URL, authors=("Mira",), latest="Chapter 1"),
+        a_hit("夜灯", ARCHIVE_URL, authors=("Mira",), latest="Chapter 1"),
         a_hit(
             "Oil",
             ARCHIVIST_URL,
@@ -4524,8 +4524,8 @@ def test_a_wide_value_in_each_column_is_measured_by_its_cells(capsys, monkeypatc
     )
 
     assert rows_on_a_terminal(capsys, monkeypatch, hits, 200) == [
-        "  1  Lamp    Mira       Chapter 1",
-        "  2  Oil     夜灯夜灯   第一章第一章",
+        "  1  Oil     夜灯夜灯   第一章第一章",
+        "  2  夜灯    Mira       Chapter 1",
     ]
 
 
