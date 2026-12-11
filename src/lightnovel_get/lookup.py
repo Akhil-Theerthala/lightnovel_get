@@ -16,7 +16,7 @@ from lightnovel_get.sources import (
 from lightnovel_get.store import NovelRecord, Store, norm
 
 MAX_CANDIDATES = 5
-_JOINERS = re.compile(r"[-_\s]+")
+_SEPARATORS = re.compile(r"[-_\s]+")
 
 
 @dataclass(frozen=True)
@@ -71,7 +71,7 @@ def find(
 
 
 def full_query(text: str) -> str:
-    return _JOINERS.sub(" ", text).strip()
+    return _SEPARATORS.sub(" ", text).strip()
 
 
 def searched(sources: Sequence[Source], source_name: str | None) -> list[Searchable]:

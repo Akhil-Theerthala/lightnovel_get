@@ -6,9 +6,11 @@ import io
 import re
 import shlex
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import ebooklib
+import fixture_site
 import pytest
 from ebooklib import epub
 from rich.console import Console
@@ -27,8 +29,9 @@ from lightnovel_get.fetch import (
 )
 from lightnovel_get.model import Access, ChapterRef, Listed, Novel, Paged
 from lightnovel_get.run import ChapterStored, ListPage, NovelReady, Warned
-from lightnovel_get.sources import ParseError
-from lightnovel_get.store import TocDiff
+from lightnovel_get.sources import Hit, ParseError
+from lightnovel_get.sources.novelfull import NovelfullSource
+from lightnovel_get.store import Store, TocDiff
 
 NOVEL_URL = "https://fake.test/dust-and-brass"
 
@@ -286,19 +289,33 @@ def test_a_smaller_book_does_not_replace_a_larger_one(tmp_path, capsys):
     assert "Saved" not in shown.out
 
 
-def test_novel_name_goes_to_the_first_source_by_default(tmp_path):
-    first, second = FakeSource(), OtherSource()
-
-    run(first, "Dust And Brass", "-c", "1", "-o", str(tmp_path), others=(second,))
-
-    assert first.novel_requests == ["https://fake.test/dust-and-brass"]
-    assert second.novel_requests == []
+OTHER_URL = "https://other.test/dust_and_brass"
 
 
-def test_novel_name_goes_to_the_named_source(tmp_path):
-    first, second = FakeSource(), OtherSource()
+def test_a_novel_name_goes_to_the_search_of_each_source_by_default(tmp_path):
+    first = SearchingSource()
+    second = OtherSearchingSource(
+        results={"Dust And Brass": (a_hit("Dust and Brass", OTHER_URL, "other"),)}
+    )
 
-    run(
+    code = run(
+        first, "Dust And Brass", "-c", "1", "-o", str(tmp_path), others=(second,)
+    )
+
+    assert code == 0
+    assert first.queries == ["Dust And Brass"]
+    assert second.queries == ["Dust And Brass"]
+    assert first.novel_requests == []
+    assert second.novel_requests == [OTHER_URL]
+
+
+def test_a_novel_name_goes_only_to_the_search_of_the_named_source(tmp_path):
+    first = SearchingSource(results={"Dust And Brass": (a_hit("Dust and Brass"),)})
+    second = OtherSearchingSource(
+        results={"Dust And Brass": (a_hit("Dust and Brass", OTHER_URL, "other"),)}
+    )
+
+    code = run(
         first,
         "Dust And Brass",
         "--source",
@@ -310,8 +327,11 @@ def test_novel_name_goes_to_the_named_source(tmp_path):
         others=(second,),
     )
 
+    assert code == 0
+    assert first.queries == []
+    assert second.queries == ["Dust And Brass"]
     assert first.novel_requests == []
-    assert second.novel_requests == ["https://other.test/dust_and_brass"]
+    assert second.novel_requests == [OTHER_URL]
 
 
 def test_novel_address_selects_the_source_that_matches(tmp_path):
@@ -575,10 +595,10 @@ def test_novel_that_does_not_exist_returns_1(tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(tmp_path)
     source = FakeSource(novel_error=NotFoundError(NOVEL_URL, "HTTP 404"))
 
-    code = run(source, "Dust And Brass")
+    code = run(source, NOVEL_URL)
 
     assert code == 1
-    assert NOVEL_URL in capsys.readouterr().err
+    assert capsys.readouterr().err == f"The page {NOVEL_URL} does not exist.\n"
 
 
 def test_ctrl_c_after_a_chapter_saves_the_done_chapters_and_returns_130(
@@ -992,12 +1012,13 @@ def test_terminal_prompts_for_the_novel_and_the_chapters(
     tmp_path, capsys, monkeypatch, type_answers
 ):
     monkeypatch.chdir(tmp_path)
-    source = FakeSource()
+    source = SearchingSource(results={"Dust And Brass": (a_hit("Dust and Brass"),)})
     type_answers("", "Dust And Brass", "9-3", "2-3")
 
     code = run(source)
 
     assert code == 0
+    assert source.queries == ["Dust And Brass"]
     assert source.novel_requests == [NOVEL_URL]
     assert epub_files(tmp_path) == ["Dust and Brass (2-3).epub"]
     output = capsys.readouterr()
@@ -1397,7 +1418,7 @@ def test_a_typed_address_with_a_character_that_is_not_printable_shows_a_replacem
 
     shown = screen()
     assert code == 2
-    assert ESC not in shown and BEL not in shown
+    assert each_escape_is_from_rich(shown) and BEL not in shown
     assert (
         "No source supports https://unknown.test/" + REPLACEMENT + "]0;x" + REPLACEMENT
         in shown
@@ -1405,7 +1426,7 @@ def test_a_typed_address_with_a_character_that_is_not_printable_shows_a_replacem
 
 
 USAGE_LINE = (
-    "usage: lightnovel-get [NOVEL] [-c SPEC] [-o PATH] [--source NAME] "
+    "usage: lightnovel-get [NOVEL ...] [-c SPEC] [-o PATH] [--source NAME] "
     "[--delay SECONDS] [--version]\n"
 )
 
@@ -1455,7 +1476,7 @@ def test_an_argument_error_with_printable_text_has_the_usage_line_and_the_messag
     err = argument_error(capsysbinary, monkeypatch, "x", "--delay", "abc")
 
     assert err == (
-        b"usage: lightnovel-get [NOVEL] [-c SPEC] [-o PATH] [--source NAME] "
+        b"usage: lightnovel-get [NOVEL ...] [-c SPEC] [-o PATH] [--source NAME] "
         b"[--delay SECONDS] [--version]\n"
         b"lightnovel-get: error: argument --delay: 'abc' is not a number\n"
     )
@@ -3438,3 +3459,732 @@ def test_a_kept_file_is_replaced_by_a_book_with_as_many_chapters_with_text(
         "Chapter 2 has no text on the site. The book has a note in its place.\n"
     )
     assert masked(output.out).endswith(f"Saved {book} (4 of 5 chapters, SIZE)\n")
+
+
+NOW = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
+
+
+class SearchingSource(FakeSource):
+    """Gives the hits of its table for a query, and records each query."""
+
+    def __init__(
+        self,
+        novel: Novel | None = None,
+        *,
+        results: dict[str, tuple[Hit, ...]] | None = None,
+        search_error: Exception | None = None,
+        **options,
+    ) -> None:
+        super().__init__(novel, **options)
+        self._results = results or {}
+        self._search_error = search_error
+        self.queries: list[str] = []
+
+    def search(self, query: str) -> tuple[Hit, ...]:
+        self.queries.append(query)
+        if self._search_error is not None:
+            raise self._search_error
+        return self._results.get(query, ())
+
+
+class OtherSearchingSource(SearchingSource, OtherSource):
+    pass
+
+
+ARCHIVIST_URL = "https://fake.test/the-lantern-archivist"
+ARCHIVE_URL = "https://fake.test/lantern-of-the-archive"
+
+
+def a_hit(
+    title: str,
+    url: str = NOVEL_URL,
+    source: str = "fake",
+    authors: tuple[str, ...] = ("Mira Okonkwo-Vale",),
+    latest: str = "Chapter 12",
+) -> Hit:
+    return Hit(title, url, source, authors, latest)
+
+
+ARCHIVIST = a_hit("The Lantern Archivist", ARCHIVIST_URL, latest="Chapter 412")
+ARCHIVE = a_hit(
+    "Lantern of the Archive", ARCHIVE_URL, authors=("Tomas Reyes",), latest="Chapter 95"
+)
+LANTERN = {"lantern": (ARCHIVE, ARCHIVIST)}
+
+
+def stored_novel(home: Path, novel: Novel | None = None) -> None:
+    store = Store.open(home)
+    try:
+        store.save_novel(novel or a_novel(), 12, NOW)
+    finally:
+        store.close()
+
+
+def library_titles(home: Path) -> list[str]:
+    store = Store.open(home)
+    try:
+        return [record.novel.title for record in store.novels()]
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["dust", "and", "brass", "-c", "1-3"],
+        ["-c", "1-3", "dust", "and", "brass"],
+        ["dust", "-c", "1-3", "and", "brass"],
+        ["dust and", "-c", "1-3", "brass"],
+    ],
+)
+def test_words_with_no_quotes_are_one_name(tmp_path, monkeypatch, argv):
+    monkeypatch.chdir(tmp_path)
+    source = SearchingSource(results={"dust and brass": (a_hit("Dust and Brass"),)})
+
+    code = run(source, *argv)
+
+    assert code == 0
+    assert source.queries == ["dust and brass"]
+    assert source.novel_requests == [NOVEL_URL]
+    assert epub_files(tmp_path) == ["Dust and Brass (1-3).epub"]
+
+
+@pytest.mark.parametrize(
+    ("argv", "queries", "text"),
+    [
+        (["--", "-x-"], ["x"], "-x-"),
+        (["-c", "-20", "zzzz"], ["zzzz"], "zzzz"),
+        (["zzzz", "--", "-c", "1"], ["zzzz c 1", "zzzz", "c"], "zzzz -c 1"),
+        (["zzzz  qqqq"], ["zzzz qqqq", "zzzz", "qqqq"], "zzzz  qqqq"),
+    ],
+)
+def test_the_text_is_the_words_with_one_space_between_them(capsys, argv, queries, text):
+    source = SearchingSource()
+
+    code = run(source, *argv)
+
+    assert code == 1
+    assert source.queries == queries
+    assert capsys.readouterr().err == (
+        f'Fake has no novel that matches "{text}". Examine the spelling,'
+        " or paste the address of the novel from your browser.\n"
+    )
+
+
+def test_the_help_gives_the_words_and_the_search_of_each_source(capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "200")
+
+    with pytest.raises(SystemExit) as stopped:
+        main(["--help"], make_sources=lambda fetcher: (SearchingSource(),))
+
+    assert stopped.value.code == 0
+    lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    assert lines[0] == (
+        "usage: lightnovel-get [NOVEL ...] [-c SPEC] [-o PATH] [--source NAME]"
+        " [--delay SECONDS] [--version]"
+    )
+    assert "NOVEL the novel name, or the novel address" in lines
+    assert (
+        "--source NAME search only this source for a novel name (default: each source)"
+    ) in lines
+
+
+def test_the_question_for_the_novel_takes_a_name_with_spaces(
+    tmp_path, monkeypatch, type_answers
+):
+    monkeypatch.chdir(tmp_path)
+    source = SearchingSource(results={"dust and brass": (a_hit("Dust and Brass"),)})
+    type_answers("  ", "  dust and brass  ", "1")
+
+    code = run(source)
+
+    assert code == 0
+    assert source.queries == ["dust and brass"]
+    assert epub_files(tmp_path) == ["Dust and Brass (1).epub"]
+
+
+NOT_UTF_8 = "lightnovel-get: error: the novel name has a character that is not UTF-8"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["lan\udcfftern"],
+        ["dust", "\udcff"],
+        [NOVEL_URL + "\udcff"],
+        ["fake.test/dust-and-brass\udcff"],
+        ["\ud800", "--source", "nowhere"],
+    ],
+)
+def test_a_text_that_utf_8_cannot_encode_is_a_usage_error_before_the_library(
+    capsys, home, argv
+):
+    source = SearchingSource()
+
+    code = run(source, *argv)
+
+    assert code == 2
+    assert source.queries == [] and source.novel_requests == []
+    assert not home.exists()
+    assert capsys.readouterr().err.splitlines()[-1] == NOT_UTF_8
+
+
+def test_an_answer_that_utf_8_cannot_encode_is_a_usage_error(
+    capsys, home, type_answers
+):
+    source = SearchingSource()
+    type_answers("lan\udcfftern")
+
+    code = run(source)
+
+    assert code == 2
+    assert source.queries == [] and source.novel_requests == []
+    assert not home.exists()
+    assert capsys.readouterr().err.splitlines()[-1] == NOT_UTF_8
+
+
+def test_a_source_name_that_is_not_a_source_is_refused_before_the_library(capsys, home):
+    stored_novel(home)
+    source, other = SearchingSource(), OtherSearchingSource()
+
+    code = run(source, "dust", "and", "brass", "--source", "nowhere", others=(other,))
+
+    assert code == 2
+    assert source.queries == [] and other.queries == []
+    assert source.novel_requests == [] and other.novel_requests == []
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "lightnovel-get: error: 'nowhere' is not a source. Sources: fake, other."
+    )
+
+
+@pytest.mark.parametrize("argv", [[], ["--source", "fake"]])
+def test_a_library_title_opens_the_stored_address_with_no_search(tmp_path, home, argv):
+    stored_novel(home)
+    other, source = OtherSearchingSource(), SearchingSource()
+
+    code = run(
+        other, "Dust-and-Brass", "-c", "1", "-o", str(tmp_path), *argv, others=(source,)
+    )
+
+    assert code == 0
+    assert source.queries == [] and other.queries == []
+    assert source.novel_requests == [NOVEL_URL]
+    assert other.novel_requests == []
+
+
+def test_a_library_title_of_another_source_is_not_used_with_a_source_name(
+    tmp_path, home
+):
+    stored_novel(home)
+    source, other = SearchingSource(), OtherSearchingSource()
+
+    code = run(
+        source,
+        "dust and brass",
+        "--source",
+        "other",
+        "-o",
+        str(tmp_path),
+        others=(other,),
+    )
+
+    assert code == 1
+    assert source.queries == []
+    assert other.queries == ["dust and brass", "brass", "dust"]
+    assert source.novel_requests == [] and other.novel_requests == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        ([], "no source has a search. Give the address of the novel."),
+        (["--source", "fake"], "'fake' has no search. Give the address of the novel."),
+    ],
+)
+def test_a_name_with_no_source_that_has_a_search_is_a_usage_error(
+    capsys, argv, message
+):
+    source = FakeSource()
+
+    code = run(source, "dust", "and", "brass", *argv)
+
+    assert code == 2
+    assert source.novel_requests == []
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        f"lightnovel-get: error: {message}"
+    )
+
+
+SEARCH = "https://fake.test/search"
+
+
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (
+            FetchError(SEARCH, "HTTP 503 (after 4 attempts)"),
+            f"The request for {SEARCH} failed: HTTP 503 (after 4 attempts).",
+        ),
+        (NotFoundError(SEARCH, "HTTP 404"), f"The page {SEARCH} does not exist."),
+        (
+            BotCheckError(SEARCH, "bot check"),
+            (
+                "fake.test returned a bot check. This tool does not go around bot"
+                " checks. Try again later."
+            ),
+        ),
+        (
+            LoginWallError(SEARCH, "login"),
+            "fake.test asks for a login. This tool does not log in.",
+        ),
+        (
+            RobotsError(SEARCH, "does not permit this address"),
+            (
+                "The robots.txt file of fake.test does not permit this address."
+                " The tool stops."
+            ),
+        ),
+        (
+            HostBusyError(SEARCH, "busy"),
+            (
+                "A second lightnovel-get run uses fake.test now. Wait until it ends,"
+                " then type the same command again."
+            ),
+        ),
+    ],
+)
+def test_an_error_of_a_search_stops_the_run_with_its_text_and_exit_code_1(
+    capsys, error, text
+):
+    source = SearchingSource(search_error=error)
+
+    code = run(source, "zzzz", "qqqq")
+
+    assert code == 1
+    assert source.queries == ["zzzz qqqq"]
+    assert source.novel_requests == []
+    assert capsys.readouterr().err == text + "\n"
+
+
+def test_one_exact_hit_starts_the_download_with_no_question(
+    tmp_path, home, type_answers
+):
+    source = SearchingSource(results={"brass dust": (a_hit("Brass Dust"),)})
+    type_answers()
+
+    first = run(source, "brass", "dust", "-c", "1", "-o", str(tmp_path))
+    second = run(source, "brass", "dust", "-c", "2", "-o", str(tmp_path))
+
+    assert (first, second) == (0, 0)
+    assert source.queries == ["brass dust", "brass dust"]
+    assert source.novel_requests == [NOVEL_URL, NOVEL_URL]
+    assert library_titles(home) == ["Dust and Brass"]
+
+
+def test_one_hit_that_is_not_exact_asks_the_question(tmp_path, capsys, type_answers):
+    source = SearchingSource(results={"lantern archivst": (ARCHIVIST,)})
+    type_answers("")
+
+    code = run(source, "lantern", "archivst", "-c", "1", "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.novel_requests == [ARCHIVIST_URL]
+    assert capsys.readouterr().out.splitlines()[:3] == [
+        'Results for "lantern archivst":',
+        "  1  The Lantern Archivist   Mira Okonkwo-Vale   Chapter 412",
+        "Which novel? Type a number, or press Enter for 1: " + panel_top(),
+    ]
+
+
+def panel_top() -> str:
+    return "╭─ Dust and Brass " + "─" * 34 + "╮"
+
+
+def test_two_hits_ask_a_numbered_question(tmp_path, screen, type_answers):
+    source = SearchingSource(results=LANTERN)
+    type_answers("2")
+
+    code = run(source, "lantern", "archivst", "-c", "1", "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.queries == ["lantern archivst", "archivst", "lantern"]
+    assert source.novel_requests == [ARCHIVE_URL]
+    shown = screen()
+    assert final_screen(shown).splitlines()[:3] == [
+        'Fake has no title "lantern archivst". Results for "lantern":',
+        "  1  The Lantern Archivist    Mira Okonkwo-Vale   Chapter 412",
+        "  2  Lantern of the Archive   Tomas Reyes         Chapter 95",
+    ]
+    assert "\nWhich novel? Type a number, or press Enter for 1: " in shown
+
+
+@pytest.mark.parametrize(
+    ("answers", "url", "refused"),
+    [
+        ([""], ARCHIVIST_URL, []),
+        (["   "], ARCHIVIST_URL, []),
+        (["1"], ARCHIVIST_URL, []),
+        (["2"], ARCHIVE_URL, []),
+        ([" 2 "], ARCHIVE_URL, []),
+        (["0", "2"], ARCHIVE_URL, ["0"]),
+        (["3", "x", ""], ARCHIVIST_URL, ["3", "x"]),
+        (["02", "+1", "1.0", "１", "1"], ARCHIVIST_URL, ["02", "+1", "1.0", "１"]),
+        (["-1", "9" * 5000, "2"], ARCHIVE_URL, ["-1", "9" * 5000]),
+    ],
+)
+def test_each_answer_to_the_novel_question(
+    tmp_path, capsys, type_answers, answers, url, refused
+):
+    source = SearchingSource(results=LANTERN)
+    type_answers(*answers)
+
+    code = run(source, "lantern", "-c", "1", "-o", str(tmp_path))
+
+    assert code == 0
+    assert source.novel_requests == [url]
+    assert capsys.readouterr().err.splitlines() == [
+        f'"{answer}" is not a number of the list.' for answer in refused
+    ]
+
+
+class EndedTerminal(Terminal):
+    def __init__(self, *lines: str, end: BaseException) -> None:
+        super().__init__("".join(line + "\n" for line in lines))
+        self._end = end
+
+    def readline(self, *args) -> str:
+        line = super().readline(*args)
+        if not line:
+            raise self._end
+        return line
+
+
+@pytest.mark.parametrize(
+    ("lines", "end", "code", "text"),
+    [
+        ([], EOFError(), 1, "The input ended before an answer. Nothing was saved."),
+        (["7"], EOFError(), 1, "The input ended before an answer. Nothing was saved."),
+        ([], KeyboardInterrupt(), 130, "Stopped. Nothing was saved."),
+        (["x"], KeyboardInterrupt(), 130, "Stopped. Nothing was saved."),
+    ],
+)
+def test_the_end_of_the_input_at_the_novel_question_saves_nothing(
+    capsys, home, monkeypatch, lines, end, code, text
+):
+    monkeypatch.setattr("sys.stdin", EndedTerminal(*lines, end=end))
+    source = SearchingSource(results=LANTERN)
+
+    assert run(source, "lantern") == code
+
+    assert source.novel_requests == []
+    assert capsys.readouterr().err.splitlines()[-1] == text
+    assert library_titles(home) == []
+
+
+def test_a_selected_hit_opens_with_the_source_of_the_hit(tmp_path, type_answers):
+    source = SearchingSource(results={"lantern": (ARCHIVIST,)})
+    other = OtherSearchingSource(
+        results={"lantern": (a_hit("Lantern of the Archive", OTHER_URL, "other"),)}
+    )
+    type_answers("2")
+
+    code = run(source, "lantern", "-c", "1", "-o", str(tmp_path), others=(other,))
+
+    assert code == 0
+    assert source.novel_requests == []
+    assert other.novel_requests == [OTHER_URL]
+
+
+def test_the_typed_text_finds_the_selected_novel_in_the_next_run(
+    tmp_path, capsys, type_answers
+):
+    source = SearchingSource(results=LANTERN)
+    type_answers("2")
+
+    first = run(source, "lantern", "-c", "1", "-o", str(tmp_path))
+    second = run(source, "Lantern!", "-c", "2", "-o", str(tmp_path))
+
+    assert (first, second) == (0, 0)
+    assert source.queries == ["lantern"]
+    assert source.novel_requests == [ARCHIVE_URL, NOVEL_URL]
+
+
+def test_a_selected_hit_whose_page_does_not_exist_is_not_remembered(
+    tmp_path, capsys, type_answers
+):
+    missing = SearchingSource(
+        results=LANTERN, novel_error=NotFoundError(ARCHIVIST_URL, "HTTP 404")
+    )
+    type_answers("1")
+
+    assert run(missing, "lantern", "-c", "1", "-o", str(tmp_path)) == 1
+    assert capsys.readouterr().err == f"The page {ARCHIVIST_URL} does not exist.\n"
+
+    source = SearchingSource(results=LANTERN)
+    type_answers("1")
+
+    assert run(source, "lantern", "-c", "1", "-o", str(tmp_path)) == 0
+    assert source.queries == ["lantern"]
+
+
+@pytest.mark.parametrize(
+    ("argv", "others", "heading"),
+    [
+        (["lantern"], False, 'Results for "lantern":'),
+        (["lantern"], True, 'Results for "lantern":'),
+        (["lantern_"], False, 'Results for "lantern":'),
+        (
+            ["lantern", "archivst"],
+            False,
+            'Fake has no title "lantern archivst". Results for "lantern":',
+        ),
+        (
+            ["lantern", "archivst"],
+            True,
+            'No site has the title "lantern archivst". Results for "lantern":',
+        ),
+        (
+            ["lantern", "archivst", "--source", "fake"],
+            True,
+            'Fake has no title "lantern archivst". Results for "lantern":',
+        ),
+        (
+            ["the-lantern", "archivst"],
+            False,
+            'Fake has no title "the-lantern archivst". Results for "lantern":',
+        ),
+    ],
+)
+def test_the_heading_of_the_list(capsys, argv, others, heading):
+    source = SearchingSource(results=LANTERN)
+    extra = (OtherSearchingSource(),) if others else ()
+
+    assert run(source, *argv, others=extra) == 2
+
+    assert capsys.readouterr().out.splitlines()[0] == heading
+
+
+def test_two_hits_with_no_terminal_return_2_and_list_them(capsys):
+    source = SearchingSource(results=LANTERN)
+
+    code = run(source, "lantern", "archivst")
+
+    assert code == 2
+    assert source.novel_requests == [] and source.chapter_requests == []
+    assert capsys.readouterr() == (
+        (
+            'Fake has no title "lantern archivst". Results for "lantern":\n'
+            "  1  The Lantern Archivist    Mira Okonkwo-Vale   Chapter 412\n"
+            f"     {ARCHIVIST_URL}\n"
+            "  2  Lantern of the Archive   Tomas Reyes         Chapter 95\n"
+            f"     {ARCHIVE_URL}\n"
+        ),
+        "Give the address of the novel.\n",
+    )
+
+
+def test_a_list_with_no_terminal_cuts_and_wraps_nothing(capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "30")
+    title = "The Lantern Archivist of the Long Night " * 3
+    source = SearchingSource(
+        results={"lantern": (a_hit(title.strip(), ARCHIVIST_URL + "/" + "x" * 60),)}
+    )
+
+    assert run(source, "lantern") == 2
+
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        f"  1  {title.strip()}   Mira Okonkwo-Vale   Chapter 12",
+        f"     {ARCHIVIST_URL}/{'x' * 60}",
+    ]
+
+
+def test_a_library_novel_comes_first_with_a_mark(capsys, home):
+    stored_novel(home)
+    gears = a_hit("Old Gears", NOVEL_URL, authors=(), latest="")
+    source = SearchingSource(
+        results={"dust": (a_hit("Dust", "https://fake.test/dust"), gears)}
+    )
+
+    assert run(source, "dust", "brass") == 2
+
+    assert capsys.readouterr().out.splitlines() == [
+        'Fake has no title "dust brass". Results for "dust":',
+        "  1  Old Gears (in your library)",
+        f"     {NOVEL_URL}",
+        f"  2  {'Dust':<27}   Mira Okonkwo-Vale   Chapter 12",
+        "     https://fake.test/dust",
+    ]
+
+
+def test_the_rows_are_cut_to_the_width_of_the_terminal(
+    tmp_path, capsys, monkeypatch, type_answers
+):
+    monkeypatch.setenv("COLUMNS", "40")
+    source = SearchingSource(results=LANTERN)
+    type_answers("1")
+
+    assert run(source, "lantern", "-c", "1", "-o", str(tmp_path)) == 0
+
+    assert capsys.readouterr().out.splitlines()[1:3] == [
+        "  1  The Lant\u2026   Mira Okon\u2026   Chapter 4\u2026",
+        "  2  Lantern \u2026   Tomas Rey\u2026   Chapter 95",
+    ]
+
+
+def test_a_wide_character_is_cut_by_its_cell_width(
+    tmp_path, capsys, monkeypatch, type_answers
+):
+    monkeypatch.setenv("COLUMNS", "30")
+    wide = a_hit("\u591c\u706f" * 10, ARCHIVIST_URL, authors=(), latest="")
+    source = SearchingSource(results={"lantern": (wide, ARCHIVE)})
+    type_answers("1")
+
+    assert run(source, "lantern", "-c", "1", "-o", str(tmp_path)) == 0
+
+    lines = capsys.readouterr().out.splitlines()[1:3]
+    assert lines == [
+        "  1  Lante\u2026   Tomas\u2026   Chapte\u2026",
+        "  2  \u591c\u706f \u2026",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("columns", "hit", "row"),
+    [
+        (
+            "28",
+            a_hit("Lamp", authors=("Mira",), latest="Chapter\x07\x1b\u202e"),
+            "  1  Lamp   Mira   Chapter\ufffd\u2026",
+        ),
+        ("14", ARCHIVIST, "  1  \u2026   \u2026   \u2026"),
+        (
+            "17",
+            a_hit("\u591c\u706f\u591c\u706f", authors=(), latest=""),
+            "  1  \u591c\u706f \u2026",
+        ),
+    ],
+)
+def test_a_row_is_cut_by_the_cell_width_of_its_printable_text(
+    tmp_path, capsys, monkeypatch, type_answers, columns, hit, row
+):
+    monkeypatch.setenv("COLUMNS", columns)
+    source = SearchingSource(results={"zzzz": (hit,)})
+    type_answers("1")
+
+    assert run(source, "zzzz", "-c", "1", "-o", str(tmp_path)) == 0
+
+    assert capsys.readouterr().out.splitlines()[1] == row
+
+
+def test_a_control_in_a_hit_the_text_or_the_query_reaches_the_screen_as_a_replacement(
+    capsys,
+):
+    controls = "\x07\x1b\u202e"
+    shown = "\ufffd" * 3
+    hit = a_hit(
+        "Lamp" + controls,
+        ARCHIVIST_URL + controls,
+        authors=("Mira" + controls, "Vale" + controls),
+        latest="Chapter" + controls,
+    )
+    other = a_hit("Oil", ARCHIVE_URL)
+    source = SearchingSource(results={"lamp" + controls: (hit, other)})
+
+    assert run(source, "zz" + controls, "lamp" + controls) == 2
+
+    assert capsys.readouterr().out.splitlines() == [
+        f'Fake has no title "zz{shown} lamp{shown}". Results for "lamp{shown}":',
+        f"  1  Lamp{shown}   Mira{shown}, Vale{shown}    Chapter{shown}",
+        f"     {ARCHIVIST_URL}{shown}",
+        "  2  Oil       Mira Okonkwo-Vale   Chapter 12",
+        f"     {ARCHIVE_URL}",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("others", "argv", "subject"),
+    [
+        (False, [], "Fake has no novel"),
+        (True, [], "No site has a novel"),
+        (True, ["--source", "fake"], "Fake has no novel"),
+    ],
+)
+def test_no_hit_returns_1_with_the_text_to_examine_the_spelling(
+    capsys, others, argv, subject
+):
+    source = SearchingSource()
+    extra = (OtherSearchingSource(),) if others else ()
+
+    code = run(source, "zzzz", "qqqq", *argv, others=extra)
+
+    assert code == 1
+    assert source.queries == ["zzzz qqqq", "zzzz", "qqqq"]
+    assert capsys.readouterr() == (
+        "",
+        (
+            f'{subject} that matches "zzzz qqqq". Examine the spelling,'
+            " or paste the address of the novel from your browser.\n"
+        ),
+    )
+
+
+def test_a_library_novel_whose_page_does_not_exist_gives_its_text_only(capsys, home):
+    stored_novel(home)
+    source = SearchingSource(novel_error=NotFoundError(NOVEL_URL, "HTTP 404"))
+
+    assert run(source, "dust", "and", "brass") == 1
+
+    assert source.queries == []
+    assert capsys.readouterr().err == f"The page {NOVEL_URL} does not exist.\n"
+
+
+def test_an_exact_hit_whose_page_does_not_exist_gives_its_text_only(capsys):
+    source = SearchingSource(
+        results={"brass dust": (a_hit("Brass Dust"),)},
+        novel_error=NotFoundError(NOVEL_URL, "HTTP 404"),
+    )
+
+    assert run(source, "brass", "dust") == 1
+
+    assert capsys.readouterr().err == f"The page {NOVEL_URL} does not exist.\n"
+
+
+def test_the_search_shows_a_status_line_that_does_not_stay(tmp_path, monkeypatch):
+    terminal = one_terminal(monkeypatch, 200)
+
+    class DrawnSource(SearchingSource):
+        def search(self, query: str) -> tuple[Hit, ...]:
+            wait_until_shown(terminal, 'Searching for "brass dust"')
+            return super().search(query)
+
+    source = DrawnSource(results={"brass dust": (a_hit("Brass Dust"),)}, count=1)
+
+    code = run(source, "brass", "dust", "-o", str(tmp_path), "--delay", "0")
+
+    assert code == 0
+    assert "Searching" not in final_screen(terminal.getvalue())
+
+
+def test_a_misspelled_name_on_the_local_site_sends_three_queries_and_returns_2(
+    capsys,
+):
+    server = fixture_site.build(["--chapters", "3"]).start()
+    try:
+        assert server.url.startswith("http://127.0.0.1:")
+        code = main(
+            ["lantern", "archivst", "--delay", "0"],
+            make_sources=lambda fetcher: (
+                NovelfullSource(fetcher, base_url=server.url),
+            ),
+        )
+    finally:
+        server.close()
+
+    assert code == 2
+    assert server.paths == [
+        "/robots.txt",
+        "/search?keyword=lantern+archivst",
+        "/search?keyword=archivst",
+        "/search?keyword=lantern",
+    ]
+    assert capsys.readouterr().err == "Give the address of the novel.\n"

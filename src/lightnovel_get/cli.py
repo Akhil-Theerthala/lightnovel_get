@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import NoReturn
 from urllib.parse import urlsplit
 
+from rich.cells import cell_len, set_cell_size
 from rich.console import Console
 from rich.filesize import decimal
 from rich.panel import Panel
@@ -32,8 +33,16 @@ from lightnovel_get.fetch import (
     MIN_DELAY,
     Fetcher,
     FetchError,
-    NotFoundError,
     Waiting,
+)
+from lightnovel_get.lookup import (
+    AtUrl,
+    Candidates,
+    InLibrary,
+    NotFound,
+    find,
+    full_query,
+    searched,
 )
 from lightnovel_get.model import (
     SELECTION_FORMS,
@@ -67,6 +76,8 @@ from lightnovel_get.run import (
     shown,
 )
 from lightnovel_get.sources import (
+    Hit,
+    Searchable,
     Source,
     SourceError,
     default_sources,
@@ -107,7 +118,7 @@ def _run(
     err: Console,
 ) -> int:
     parser = _parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
     interactive = sys.stdin.isatty()
 
     selection: ChapterSelection | None = None
@@ -117,12 +128,18 @@ def _run(
         except SelectionError as error:
             return _usage_error(parser, err, f"--chapters: {error}")
 
-    name = args.novel
-    if name is None:
+    text = " ".join(args.novel)
+    if not args.novel:
         if not interactive:
             return _usage_error(parser, err, "give a novel name or a novel address")
-        while not name:
-            name = Prompt.ask("Novel name or address", console=out).strip()
+        while not text:
+            text = Prompt.ask("Novel name or address", console=out).strip()
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return _usage_error(
+            parser, err, "the novel name has a character that is not UTF-8"
+        )
 
     folder = home if home is not None else default_home()
     try:
@@ -133,14 +150,38 @@ def _run(
     sink = ConsoleSink(out, err, max(args.delay, MIN_DELAY))
     fetcher = Fetcher(delay=args.delay, lock_dir=folder / "locks", on_wait=sink)
     try:
+        chosen = False
         try:
             sources = make_sources(fetcher)
-            source, url = _locate(name, args.source, sources)
+            with sink.status(f'Searching for "{text}"'):
+                found = find(text, store, sources, args.source)
+            match found:
+                case InLibrary(record=record):
+                    url = record.novel.url
+                    source = source_for(url, sources)
+                case AtUrl(source=source, url=url):
+                    pass
+                case Candidates():
+                    engines = searched(sources, args.source)
+                    _list_hits(found, text, engines, store, interactive, out)
+                    if not interactive:
+                        _say(err, "Give the address of the novel.")
+                        return 2
+                    hit = choose(found.hits, out, err)
+                    source = source_named(hit.source, sources)
+                    url = hit.url
+                    chosen = True
+                case NotFound():
+                    _say(err, _no_hit(text, searched(sources, args.source)))
+                    return 1
         except SourceError as error:
             return _usage_error(parser, err, str(error))
+        except FetchError as error:
+            _say(err, explain(error), style="red")
+            return 1
         ctx = Context(store, fetcher, sources, sink, lambda: datetime.now(UTC))
         try:
-            with sink.loading(url):
+            with sink.status(f"Loading {url}"):
                 opened = open_novel(source, url, ctx)
         except CoverBlocked as blocked:
             _say(
@@ -150,12 +191,9 @@ def _run(
             return 1
         except (FetchError, SourceError) as error:
             _say(err, explain(error), style="red")
-            if isinstance(error, NotFoundError):
-                _say(
-                    err,
-                    "Make sure that the novel name is correct, or give the novel address.",
-                )
             return 1
+        if chosen:
+            store.remember(opened.record.id, text)
         return _get(parser, args, opened, selection, interactive, ctx, sink, out, err)
     except StoreError as error:
         _say(err, str(error), style="red")
@@ -340,8 +378,8 @@ class ConsoleSink:
         self.ready: NovelReady | None = None
 
     @contextmanager
-    def loading(self, url: str) -> Iterator[None]:
-        status = self._out.status(Text(_printable(f"Loading {url}")))
+    def status(self, text: str) -> Iterator[None]:
+        status = self._out.status(Text(_printable(text)))
         status.start()
         self._display = status
         try:
@@ -456,14 +494,14 @@ class _Parser(argparse.ArgumentParser):
 def _parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog=PROG,
-        usage="%(prog)s [NOVEL] [-c SPEC] [-o PATH] [--source NAME] [--delay SECONDS] [--version]",
+        usage="%(prog)s [NOVEL ...] [-c SPEC] [-o PATH] [--source NAME] [--delay SECONDS] [--version]",
         description="Download a web novel and write it as an EPUB file.",
     )
     parser.add_argument(
         "novel",
-        nargs="?",
+        nargs="*",
         metavar="NOVEL",
-        help="the novel address, or the novel name as the source site writes it",
+        help="the novel name, or the novel address",
     )
     parser.add_argument(
         "-c",
@@ -480,7 +518,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--source",
         metavar="NAME",
-        help="the source site for a novel name (default: the first source)",
+        help="search only this source for a novel name (default: each source)",
     )
     parser.add_argument(
         "--delay",
@@ -509,17 +547,89 @@ def _usage_error(parser: argparse.ArgumentParser, err: Console, message: str) ->
     return 2
 
 
-def _locate(
-    name: str, source_name: str | None, sources: Sequence[Source]
-) -> tuple[Source, str]:
-    if "://" in name:
-        return source_for(name, sources), name
-    address = f"https://{name}"
-    for source in sources:
-        if source.matches(address):
-            return source, address
-    source = source_named(source_name, sources) if source_name else sources[0]
-    return source, source.url_for(name)
+class _Answer(Prompt):
+    prompt_suffix = " "
+
+
+def choose(hits: Sequence[Hit], out: Console, err: Console) -> Hit:
+    numbers = [str(number) for number in range(1, len(hits) + 1)]
+    while True:
+        answer = _Answer.ask(
+            "Which novel? Type a number, or press Enter for 1:", console=out
+        )
+        number = answer or "1"
+        if number in numbers:
+            return hits[numbers.index(number)]
+        _say(err, f'"{answer}" is not a number of the list.', style="red")
+
+
+def _list_hits(
+    found: Candidates,
+    text: str,
+    engines: Sequence[Searchable],
+    store: Store,
+    interactive: bool,
+    out: Console,
+) -> None:
+    results = f'Results for "{found.query}":'
+    if found.query == full_query(text):
+        _say(out, results)
+    elif len(engines) == 1:
+        _say(out, f'{engines[0].name.capitalize()} has no title "{text}". {results}')
+    else:
+        _say(out, f'No site has the title "{text}". {results}')
+    rows = [
+        (
+            str(number),
+            _printable(hit.title)
+            + (" (in your library)" if store.novel_at(hit.url) else ""),
+            _printable(", ".join(hit.authors)),
+            _printable(hit.latest),
+        )
+        for number, hit in enumerate(found.hits, 1)
+    ]
+    lines = _columns(rows, out.width if interactive else None)
+    indent = " " * len(_GAPS[0] + rows[-1][0] + _GAPS[1])
+    for line, hit in zip(lines, found.hits, strict=True):
+        _say(out, line)
+        if not interactive:
+            _say(out, indent + hit.url)
+
+
+_GAPS = ("  ", "  ", "   ", "   ")
+
+
+def _columns(rows: Sequence[tuple[str, ...]], width: int | None) -> list[str]:
+    widths = [max(cell_len(row[column]) for row in rows) for column in range(4)]
+    if width is not None:
+        room = width - sum(len(gap) for gap in _GAPS) - widths[0]
+        while sum(widths[1:]) > room and max(widths[1:]) > 1:
+            widest = max(range(1, 4), key=lambda column: widths[column])
+            widths[widest] -= 1
+    return [
+        "".join(
+            gap + _fit(cell, size) for gap, cell, size in zip(_GAPS, row, widths)
+        ).rstrip()
+        for row in rows
+    ]
+
+
+def _fit(text: str, size: int) -> str:
+    if cell_len(text) <= size:
+        return set_cell_size(text, size)
+    return set_cell_size(text, size - 1) + "\N{HORIZONTAL ELLIPSIS}"
+
+
+def _no_hit(text: str, engines: Sequence[Searchable]) -> str:
+    subject = (
+        f"{engines[0].name.capitalize()} has no novel"
+        if len(engines) == 1
+        else "No site has a novel"
+    )
+    return (
+        f'{subject} that matches "{text}". Examine the spelling,'
+        " or paste the address of the novel from your browser."
+    )
 
 
 def _novel_panel(novel: Novel, total: int) -> Panel:
