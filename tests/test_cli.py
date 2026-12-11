@@ -369,11 +369,16 @@ def test_usage_errors_return_2_and_make_no_request(argv, tmp_path, capsys, monke
 
 
 def test_an_address_that_the_tool_cannot_read_gets_the_text_for_an_unknown_site(
-    tmp_path, capsys, monkeypatch
+    tmp_path, capsys, monkeypatch, closed_port_url
 ):
     monkeypatch.chdir(tmp_path)
 
-    code = main(["http://[::1"])
+    code = main(
+        ["http://[::1"],
+        make_sources=lambda fetcher: (
+            NovelfullSource(fetcher, base_url=closed_port_url),
+        ),
+    )
 
     assert code == 2
     assert epub_files(tmp_path) == []
