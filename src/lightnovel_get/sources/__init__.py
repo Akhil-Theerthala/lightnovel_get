@@ -61,6 +61,8 @@ class Source(Protocol):
 
 @runtime_checkable
 class Searchable(Protocol):
+    name: str
+
     def search(self, query: str) -> Sequence[Hit]:
         """Fetch at most one search page for the query. Raises FetchError."""
         ...
