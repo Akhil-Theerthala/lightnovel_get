@@ -3459,8 +3459,6 @@ NOW = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
 
 
 class SearchingSource(FakeSource):
-    """Gives the hits of its table for a query, and records each query."""
-
     def __init__(
         self,
         novel: Novel | None = None,

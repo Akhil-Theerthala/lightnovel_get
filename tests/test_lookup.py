@@ -212,8 +212,6 @@ NOW = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
 
 
 class PlainSource:
-    """A source with no search. A request for a novel or a chapter fails the test."""
-
     def __init__(self, name: str = "novelfull", log: list[str] | None = None) -> None:
         self.name = name
         self.log = [] if log is None else log
@@ -232,8 +230,6 @@ class PlainSource:
 
 
 class SearchSource(PlainSource):
-    """Gives the hits of its table for a query, and writes each query to the log."""
-
     def __init__(
         self,
         results: dict[str, list[str]] | None = None,
