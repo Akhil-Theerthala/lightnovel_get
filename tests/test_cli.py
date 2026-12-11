@@ -3764,6 +3764,55 @@ def test_an_error_of_a_search_stops_the_run_with_its_text_and_exit_code_1(
     assert capsys.readouterr().err == text + "\n"
 
 
+class LayoutChangedSource(SearchingSource):
+    def __init__(self, broken: str) -> None:
+        super().__init__()
+        self._broken = broken
+
+    def search(self, query: str) -> tuple[Hit, ...]:
+        hits = super().search(query)
+        if query == self._broken:
+            address = f"{SEARCH}?keyword={query.replace(' ', '+')}"
+            raise ParseError(address, "the list of results was not found")
+        return hits
+
+
+@pytest.mark.parametrize(
+    ("broken", "queries", "text"),
+    [
+        (
+            "zzzz qqqq",
+            ["zzzz qqqq"],
+            (
+                f"The page {SEARCH}?keyword=zzzz+qqqq does not have the expected"
+                " layout: the list of results was not found."
+            ),
+        ),
+        (
+            "qqqq",
+            ["zzzz qqqq", "zzzz", "qqqq"],
+            (
+                f"The page {SEARCH}?keyword=qqqq does not have the expected layout:"
+                " the list of results was not found."
+            ),
+        ),
+    ],
+)
+def test_a_search_page_with_a_different_layout_stops_the_run_with_exit_code_1(
+    capsys, broken, queries, text
+):
+    source = LayoutChangedSource(broken)
+
+    code = run(source, "zzzz", "qqqq")
+
+    assert code == 1
+    assert source.queries == queries
+    assert source.novel_requests == []
+    err = capsys.readouterr().err
+    assert err == text + "\n"
+    assert not any(line.startswith("usage:") for line in err.splitlines())
+
+
 def test_one_exact_hit_starts_the_download_with_no_question(
     tmp_path, home, type_answers
 ):

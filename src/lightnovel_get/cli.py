@@ -77,6 +77,7 @@ from lightnovel_get.run import (
 )
 from lightnovel_get.sources import (
     Hit,
+    ParseError,
     Searchable,
     Source,
     SourceError,
@@ -174,11 +175,11 @@ def _run(
                 case NotFound():
                     _say(err, _no_hit(text, searched(sources, args.source)))
                     return 1
-        except SourceError as error:
-            return _usage_error(parser, err, str(error))
-        except FetchError as error:
+        except (FetchError, ParseError) as error:
             _say(err, explain(error), style="red")
             return 1
+        except SourceError as error:
+            return _usage_error(parser, err, str(error))
         ctx = Context(store, fetcher, sources, sink, lambda: datetime.now(UTC))
         try:
             with sink.status(f"Loading {url}"):
