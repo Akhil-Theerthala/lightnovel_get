@@ -1049,6 +1049,21 @@ def test_a_text_with_no_character_for_a_query_is_no_novel_with_no_terminal(
     )
 
 
+@pytest.mark.parametrize("text", ["!!!", "the"])
+def test_a_text_with_a_character_for_a_query_goes_to_the_search(
+    capsys, type_answers, text
+):
+    source = SearchingSource()
+
+    assert run(source, text) == 1
+    assert source.queries == [text]
+
+    type_answers("---", text)
+
+    assert run(source) == 1
+    assert source.queries == [text, text]
+
+
 def test_a_text_with_no_character_for_a_query_asks_for_the_novel_again(
     capsys, home, type_answers
 ):
@@ -4325,6 +4340,19 @@ def rows_on_a_terminal(capsys, monkeypatch, hits, columns) -> list[str]:
                 "  3  Dust and Brass     …",
             ],
         ),
+    ],
+)
+def test_a_library_hit_keeps_its_whole_mark_when_its_row_is_cut(
+    capsys, monkeypatch, home, columns, rows
+):
+    store_hits(home, SHELF, {ARCHIVIST_URL})
+
+    assert rows_on_a_terminal(capsys, monkeypatch, SHELF, columns) == rows
+
+
+@pytest.mark.parametrize(
+    ("columns", "rows"),
+    [
         (
             24,
             [
@@ -4335,7 +4363,7 @@ def rows_on_a_terminal(capsys, monkeypatch, hits, columns) -> list[str]:
         ),
     ],
 )
-def test_a_library_hit_keeps_its_whole_mark_when_its_row_is_cut(
+def test_a_row_that_does_not_fit_with_one_cell_for_each_value_loses_its_end(
     capsys, monkeypatch, home, columns, rows
 ):
     store_hits(home, SHELF, {ARCHIVIST_URL})
@@ -4444,9 +4472,19 @@ def test_each_hit_of_the_library_keeps_its_whole_mark(
     assert rows_on_a_terminal(capsys, monkeypatch, SHELF, columns) == rows
 
 
+WIDE_OTHER = (
+    a_hit("Oil", "https://fake.test/oil", authors=("Mira",), latest="Chapter 1"),
+    a_hit("夜灯" * 12, ARCHIVE_URL, authors=("Tomas",), latest="Chapter 2"),
+)
+
+
 @pytest.mark.parametrize(
     ("hits", "stored"),
-    [(SHELF, {ARCHIVIST_URL}), (BRASS_FIRST, {"https://fake.test/brass"})],
+    [
+        (SHELF, {ARCHIVIST_URL}),
+        (BRASS_FIRST, {"https://fake.test/brass"}),
+        (WIDE_OTHER, {"https://fake.test/oil"}),
+    ],
 )
 def test_no_row_is_wider_than_the_terminal(capsys, monkeypatch, home, hits, stored):
     store_hits(home, hits, stored)
@@ -4471,6 +4509,23 @@ def test_a_wide_library_title_is_cut_inside_and_keeps_its_whole_mark(
     assert rows_on_a_terminal(capsys, monkeypatch, hits, 51) == [
         "  1  夜灯夜 … (in your library)    Mira    Chapter…",
         f"  2  {'Oil':<26}    Tomas   Chapter…",
+    ]
+
+
+def test_a_wide_value_in_each_column_is_measured_by_its_cells(capsys, monkeypatch):
+    hits = (
+        a_hit("Lamp", ARCHIVE_URL, authors=("Mira",), latest="Chapter 1"),
+        a_hit(
+            "Oil",
+            ARCHIVIST_URL,
+            authors=("夜灯夜灯",),
+            latest="第一章" * 2,
+        ),
+    )
+
+    assert rows_on_a_terminal(capsys, monkeypatch, hits, 200) == [
+        "  1  Lamp    Mira       Chapter 1",
+        "  2  Oil     夜灯夜灯   第一章第一章",
     ]
 
 
