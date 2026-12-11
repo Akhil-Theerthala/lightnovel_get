@@ -624,7 +624,7 @@ def _columns(
             for gap, cell, size in zip(_GAPS, cells, widths)
         ).rstrip()
         if width is not None and cell_len(line) > width:
-            line = _cut(line, max(width, 1))
+            line = _cut(line, width)
         lines.append(line)
     return lines
 
