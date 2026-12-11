@@ -35,6 +35,8 @@ from lightnovel_get.sources import (
 from lightnovel_get.sources.novelfull import (
     NovelfullSource,
     extract_chapter,
+    parse_chapter_links,
+    parse_novel_page,
     parse_search,
 )
 
@@ -1518,6 +1520,96 @@ def test_parse_search_leaves_the_warning_filters_of_the_process_alone():
         XMLParsedAsHTMLWarning,
         MarkupResemblesLocatorWarning,
     ]
+
+
+LIST_PAGE = pages.list_url(2)
+CHAPTER_PAGE = pages.BASE + pages.chapter_path(1)
+ADDRESS_BODY = "https://novels.test/the-lantern-archivist.html"
+
+
+def parse_the_novel_page(html: str) -> object:
+    return parse_novel_page(html, pages.NOVEL_URL)
+
+
+def parse_the_list_page(html: str) -> object:
+    return parse_chapter_links(html, LIST_PAGE)
+
+
+def read_the_chapter_content(html: str) -> object:
+    return extract_chapter(html, CHAPTER_PAGE)
+
+
+PARSE_CALLS = [
+    pytest.param(
+        parse_the_novel_page, pages.novel_page(first=1, last=3), id="novel page"
+    ),
+    pytest.param(
+        parse_the_list_page,
+        pages.novel_page(first=51, last=53, page=2, last_page=2),
+        id="list page",
+    ),
+    pytest.param(
+        read_the_chapter_content,
+        pages.chapter_page(["The lamp went dark."]),
+        id="chapter content",
+    ),
+]
+
+
+@pytest.mark.parametrize(("call", "page"), PARSE_CALLS)
+def test_a_page_after_an_xml_declaration_is_read_with_no_warning(call, page):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        read = call(XML_DECLARATION + page)
+
+    assert read == call(page)
+    assert [str(warning.message) for warning in caught] == []
+
+
+@pytest.mark.parametrize(("call", "page"), PARSE_CALLS)
+def test_a_body_that_is_only_an_address_gives_no_warning(call, page):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(ParseError):
+            call(ADDRESS_BODY)
+
+    assert [str(warning.message) for warning in caught] == []
+
+
+@pytest.mark.parametrize(("call", "page"), PARSE_CALLS)
+def test_each_parse_call_leaves_the_warning_filters_of_the_process_alone(call, page):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        call(XML_DECLARATION + page)
+        with pytest.raises(ParseError):
+            call(ADDRESS_BODY)
+        warnings.warn("a later parse", XMLParsedAsHTMLWarning)
+        warnings.warn("a later parse", MarkupResemblesLocatorWarning)
+
+    assert [warning.category for warning in caught] == [
+        XMLParsedAsHTMLWarning,
+        MarkupResemblesLocatorWarning,
+    ]
+
+
+def test_a_novel_title_has_u_fffd_in_place_of_u_0000():
+    page = pages.novel_page(first=1, last=3, title="The Lantern\x00Archivist")
+
+    assert parse_novel_page(page, pages.NOVEL_URL).title == "The Lantern�Archivist"
+
+
+def test_a_chapter_title_of_a_list_page_has_u_fffd_in_place_of_u_0000():
+    page = pages.novel_page(
+        first=51,
+        last=51,
+        page=2,
+        last_page=2,
+        links=[(pages.chapter_path(51), "Chapter 51:\x00The Lamp")],
+    )
+
+    (link,) = parse_chapter_links(page, LIST_PAGE)
+
+    assert link.title == "Chapter 51:�The Lamp"
 
 
 @pytest.mark.parametrize(

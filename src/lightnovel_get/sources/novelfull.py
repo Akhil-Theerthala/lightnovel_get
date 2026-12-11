@@ -146,7 +146,7 @@ class NovelfullSource:
 
 
 def parse_novel_page(html: str, url: str) -> NovelPage:
-    soup = BeautifulSoup(html, "lxml")
+    soup = _soup(html)
     title = soup.select_one("h3.title")
     if title is None:
         raise ParseError(url, "the novel title was not found")
@@ -165,7 +165,7 @@ def parse_novel_page(html: str, url: str) -> NovelPage:
 
 
 def parse_chapter_links(html: str, url: str) -> tuple[ChapterRef, ...]:
-    return _chapter_links(BeautifulSoup(html, "lxml"), url)
+    return _chapter_links(_soup(html), url)
 
 
 def extract_chapter(html: str, url: str) -> str:
@@ -176,10 +176,7 @@ def extract_chapter(html: str, url: str) -> str:
 
 
 def parse_search(html: str, url: str) -> tuple[Hit, ...]:
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", MarkupResemblesLocatorWarning)
-        warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
-        soup = BeautifulSoup(html, "lxml")
+    soup = _soup(html)
     hits: dict[str, Hit] = {}
     for row in soup.select("div.list-truyen div.row"):
         hit = _hit(row, url)
@@ -228,9 +225,14 @@ def _canonical(url: str, site: str) -> str:
 
 
 def _content(html: str) -> Tag | None:
-    return BeautifulSoup(html, "lxml", parse_only=_CONTENT).select_one(
-        "div#chapter-content"
-    )
+    return _soup(html, _CONTENT).select_one("div#chapter-content")
+
+
+def _soup(html: str, parse_only: SoupStrainer | None = None) -> BeautifulSoup:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", MarkupResemblesLocatorWarning)
+        warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
+        return BeautifulSoup(html, "lxml", parse_only=parse_only)
 
 
 def _is_ad(div: Tag) -> bool:
