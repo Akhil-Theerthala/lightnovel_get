@@ -211,25 +211,24 @@ class Store:
         rows = self._rows(f"{_NOVEL} WHERE url = ?", url)
         return _record(rows[0]) if rows else None
 
-    def novel_for(self, text: str) -> NovelRecord | None:
-        wanted = _plain(text)
+    def novel_for(self, text: str, source: str | None = None) -> NovelRecord | None:
+        wanted = norm(text)
         if not wanted:
             return None
-        records = self.novels()
-        ids = {record.id for record in records if _plain(record.novel.title) == wanted}
-        ids.update(
-            row[0]
-            for row in self._rows("SELECT novel_id FROM alias WHERE text = ?", wanted)
-        )
-        if len(ids) > 1:
-            raise StoreError(
-                self._path,
-                f"The text {text!r} matches more than one novel in the library.",
-            )
+        records = [
+            record
+            for record in self.novels()
+            if source is None or record.novel.source == source
+        ]
+        for record in records:
+            if norm(record.novel.title) == wanted:
+                return record
+        rows = self._rows("SELECT novel_id FROM alias WHERE text = ?", wanted)
+        ids = {row[0] for row in rows}
         return next((record for record in records if record.id in ids), None)
 
     def remember(self, novel_id: int, text: str) -> None:
-        if plain := _plain(text):
+        if plain := norm(text):
             with self._write():
                 self._require_novel(novel_id)
                 self._db.execute(
@@ -525,11 +524,17 @@ def _stamp(now: datetime) -> str:
     return now.astimezone(UTC).isoformat()
 
 
-def _plain(text: str) -> str:
-    words = "".join(
-        " " if unicodedata.category(char).startswith(("P", "S")) else char
-        for char in text.lower()
-    ).split()
+def norm(text: str) -> str:
+    # NFKC can make a symbol, as U+2044 from U+00BD, so symbols become spaces before and after it.
+    text = _spaced(unicodedata.normalize("NFKC", _spaced(text)).lower())
+    words = text.split()
     if words and words[0] in _ARTICLES:
         words = words[1:]
     return " ".join(words)
+
+
+def _spaced(text: str) -> str:
+    return "".join(
+        " " if unicodedata.category(char).startswith(("P", "S")) else char
+        for char in text
+    )

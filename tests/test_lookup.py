@@ -1,8 +1,10 @@
+import unicodedata
+
 import pytest
 
+from lightnovel_get import lookup, store
 from lightnovel_get.lookup import norm, rank, relaxed_queries
 from lightnovel_get.sources import Hit
-from lightnovel_get.store import _plain
 
 
 def hit(title: str, source: str = "novelfull") -> Hit:
@@ -34,32 +36,57 @@ def test_norm_drops_case_punctuation_and_a_leading_article(text, expected):
     assert norm(text) == expected
 
 
-NORM_TEXTS = [
-    "",
-    "the",
-    "An",
-    "the a lamp",
-    "A an the",
-    "!!! ... ???",
-    "MiXeD CaSe Title",
-    "École du Café",
-    "夜灯",
-    "Lamp™ \U0001f525",
-    "lamp\ttab\nline",
-    "the-lantern",
-    "an-archive of lamps",
-    "Chapter 12 of 300",
-    "Odalys's Lamp",
-    "Odalys’s Lamp",
-    " the　lamp ",
-    "İstanbul",
-    "Straße der ǅame",
+def test_norm_gives_the_text_rule_of_the_library():
+    assert lookup.norm is store.norm
+
+
+UNICODE_FORMS = [
+    ("Cafe\u0301 Noir", "caf\u00e9 noir"),
+    ("Caf\u00e9 Noir", "caf\u00e9 noir"),
+    ("\uff34\uff48\uff45\u3000\uff2c\uff41\uff4d\uff50 \uff11\uff12", "lamp 12"),
+    ("Lantern\u2122 Oil", "lantern oil"),
+    ("Lamp \u00bd", "lamp 1 2"),
+    ("\ufb01re Lamp", "fire lamp"),
+    ("Lamp \u2163", "lamp iv"),
+    ("\U0001d40b\U0001d41a\U0001d426\U0001d429", "lamp"),
 ]
 
 
-@pytest.mark.parametrize("text", NORM_TEXTS)
-def test_norm_gives_the_text_rule_of_the_library(text):
-    assert norm(text) == _plain(text)
+@pytest.mark.parametrize(("text", "expected"), UNICODE_FORMS)
+def test_norm_gives_one_form_for_the_unicode_forms_of_a_text(text, expected):
+    assert norm(text) == expected
+
+
+KEPT_CHARACTERS = [
+    ("Dust \u2764\ufe0f Brass", "dust \ufe0f brass"),
+    ("Lan\u00adtern", "lan\u00adtern"),
+    ("Lamp\u200bOil", "lamp\u200boil"),
+    ("Die Stra\u00dfe", "die stra\u00dfe"),
+]
+
+
+@pytest.mark.parametrize(("text", "expected"), KEPT_CHARACTERS)
+def test_norm_keeps_a_variation_selector_a_format_character_and_the_sharp_s(
+    text, expected
+):
+    assert norm(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [text for text, _ in UNICODE_FORMS + KEPT_CHARACTERS]
+    + [
+        "Lamp \u2044 2",
+        "Dust & Brass\u2122",
+        "lantern + archivist\u2122",
+        "\uff01Lamp\uff1f",
+        "Lamp \u2488",
+    ],
+)
+def test_norm_gives_no_character_of_a_punctuation_or_symbol_category(text):
+    assert [
+        char for char in norm(text) if unicodedata.category(char).startswith(("P", "S"))
+    ] == []
 
 
 def test_rank_puts_the_closest_title_first():

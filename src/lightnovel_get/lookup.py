@@ -1,22 +1,10 @@
 from __future__ import annotations
 
-import unicodedata
 from collections.abc import Sequence
 from difflib import SequenceMatcher
 
 from lightnovel_get.sources import Hit
-
-_ARTICLES = ("the", "a", "an")
-
-
-def norm(text: str) -> str:
-    words = "".join(
-        " " if unicodedata.category(char).startswith(("P", "S")) else char
-        for char in text.lower()
-    ).split()
-    if words and words[0] in _ARTICLES:
-        words = words[1:]
-    return " ".join(words)
+from lightnovel_get.store import norm
 
 
 def rank(query: str, hits: Sequence[Hit]) -> list[Hit]:

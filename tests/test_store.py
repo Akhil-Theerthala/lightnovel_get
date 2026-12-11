@@ -1059,9 +1059,11 @@ def test_remember_moves_a_text_to_the_novel_of_the_last_choice(store):
     assert store.novel_for("book") == second
 
 
-def test_novel_for_refuses_a_text_that_matches_two_novels(store, home):
+def test_novel_for_gives_a_title_match_first_and_then_the_novel_stored_first(
+    store, home
+):
     first = store.save_novel(a_novel(), 3, NOW)
-    store.save_novel(
+    second = store.save_novel(
         a_novel("The Lantern Archivist", "https://other.test/lantern.html", "other"),
         3,
         NOW,
@@ -1073,13 +1075,72 @@ def test_novel_for_refuses_a_text_that_matches_two_novels(store, home):
     store.remember(first.id, "Dust and Brass")
     before = all_rows(home)
 
-    with pytest.raises(StoreError, match="more than one novel"):
-        store.novel_for("lantern archivist")
-    with pytest.raises(StoreError, match="more than one novel"):
-        store.novel_for("dust and brass")
-
+    assert store.novel_for("lantern archivist") == first
+    assert store.novel_for("lantern archivist", "other") == second
+    assert store.novel_for("dust and brass") == third
     assert store.novel_for("brass") == third
     assert all_rows(home) == before
+
+
+def test_novel_for_gives_the_first_of_two_titles_also_when_the_first_is_on_a_later_site(
+    store,
+):
+    first = store.save_novel(
+        a_novel("The Lantern Archivist", "https://other.test/lantern.html", "other"),
+        3,
+        NOW,
+    )
+    store.save_novel(a_novel(), 3, NOW)
+
+    assert store.novel_for("lantern archivist") == first
+
+
+def test_novel_for_with_a_source_looks_only_at_the_novels_of_that_source(store):
+    novels_site = store.save_novel(a_novel(), 3, NOW)
+    other_site = store.save_novel(
+        a_novel("Dust and Brass", "https://other.test/dust.html", "other"), 2, NOW
+    )
+    store.remember(other_site.id, "brass book")
+    store.remember(novels_site.id, "lamp book")
+
+    assert store.novel_for("lantern archivist", "novelfull") == novels_site
+    assert store.novel_for("lantern archivist", "other") is None
+    assert store.novel_for("dust and brass", "novelfull") is None
+    assert store.novel_for("dust and brass", "other") == other_site
+    assert store.novel_for("brass book", "novelfull") is None
+    assert store.novel_for("brass book", "other") == other_site
+    assert store.novel_for("lamp book", "other") is None
+    assert store.novel_for("lamp book", "nowhere") is None
+
+
+@pytest.mark.parametrize(
+    ("title", "text"),
+    [
+        ("Café Noir", "Café Noir"),
+        ("Café Noir", "Café Noir"),
+        ("Ｔｈｅ　Ｌａｍｐ １２", "lamp 12"),
+        ("Lantern™ Oil", "lantern oil"),
+        ("Lamp ½", "lamp 1 2"),
+        ("ﬁre Lamp", "fire lamp"),
+        ("Lamp Ⅳ", "LAMP IV"),
+        ("\U0001d40b\U0001d41a\U0001d426\U0001d429", "Lamp"),
+    ],
+)
+def test_novel_for_and_remember_use_one_form_for_the_unicode_forms_of_a_text(
+    store, home, title, text
+):
+    record = store.save_novel(a_novel(title), 3, NOW)
+    other = store.save_novel(
+        a_novel("Dust and Brass", "https://novels.test/dust.html"), 2, NOW
+    )
+    store.remember(other.id, title)
+
+    assert store.novel_for(text) == record
+    with connect(home) as db:
+        (remembered,) = db.execute("SELECT text FROM alias").fetchone()
+    store.remember(other.id, text)
+    with connect(home) as db:
+        assert db.execute("SELECT text FROM alias").fetchall() == [(remembered,)]
 
 
 @pytest.mark.parametrize("text", ["", "   ", "The", "the !?", "a"])
@@ -1580,7 +1641,7 @@ def test_sync_toc_refuses_a_list_with_a_key_at_two_positions(
     assert all_rows(home) == before
 
 
-def test_the_text_of_three_refused_calls_and_of_a_file_of_a_later_version(store, home):
+def test_the_text_of_two_refused_calls_and_of_a_file_of_a_later_version(store, home):
     record = saved(store)
     texts = []
     for call in (
@@ -1590,15 +1651,10 @@ def test_the_text_of_three_refused_calls_and_of_a_file_of_a_later_version(store,
         with pytest.raises(StoreError) as caught:
             call()
         texts.append(str(caught.value))
-    store.save_novel(a_novel(url="https://other.test/lantern.html"), 3, NOW)
-    with pytest.raises(StoreError) as caught:
-        store.novel_for("lantern archivist")
-    texts.append(str(caught.value))
 
     assert texts == [
         f"The library has no chapter /nowhere of novel {record.id}.",
         f"The library has {URL} from novelfull, not from other.",
-        "The text 'lantern archivist' matches more than one novel in the library.",
     ]
     later = home.parent / "later"
     plain_database(later, "CREATE TABLE novel(id INTEGER)", "PRAGMA user_version = 2")
