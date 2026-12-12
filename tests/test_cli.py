@@ -4881,18 +4881,17 @@ def test_a_line_that_a_flag_does_not_take_is_a_usage_error_before_the_library(
     )
 
 
-def test_an_error_of_the_parser_comes_before_an_error_of_a_flag(
-    capsysbinary, monkeypatch
-):
-    err = argument_error(
-        capsysbinary, monkeypatch, "--update", "--list", "--delay", "x"
-    )
+def test_an_error_of_the_parser_comes_before_an_error_of_a_flag(tmp_path, capsys):
+    home = tmp_path / "library"
 
-    assert (
-        err
-        == (
-            f"{USAGE_LINE}lightnovel-get: error: argument --delay: 'x' is not a number\n"
-        ).encode()
+    with pytest.raises(SystemExit) as stopped:
+        main(["--update", "--list", "--delay", "x"], make_sources=no_sources, home=home)
+
+    assert stopped.value.code == 2
+    assert not home.exists()
+    assert capsys.readouterr() == (
+        "",
+        f"{USAGE_LINE}lightnovel-get: error: argument --delay: 'x' is not a number\n",
     )
 
 
@@ -5798,10 +5797,14 @@ def test_update_names_a_novel_that_a_forget_command_removed_before_its_first_lin
     assert library_of(home) == ["Amber Gate"]
 
 
+def run_at(home: Path, source: FakeSource, *argv: str) -> int:
+    return main(list(argv), make_sources=lambda fetcher: (source,), home=home)
+
+
 def test_a_run_that_stores_chapters_of_an_open_selection_names_update_last(
-    tmp_path, capsys
+    tmp_path, capsys, home
 ):
-    code = run(FakeSource(count=3), NOVEL_URL, "-o", str(tmp_path))
+    code = run_at(home, FakeSource(count=3), NOVEL_URL, "-o", str(tmp_path))
 
     assert code == 0
     output = capsys.readouterr()
@@ -5837,16 +5840,16 @@ def test_a_run_that_stores_chapters_of_an_open_selection_names_update_last(
     ],
 )
 def test_a_run_names_update_only_after_new_chapters_of_an_open_selection(
-    tmp_path, capsys, case, argv, source
+    tmp_path, capsys, home, case, argv, source
 ):
     if argv in (["again"], ["moved"]):
-        run(FakeSource(count=3), NOVEL_URL, "-o", str(tmp_path))
+        run_at(home, FakeSource(count=3), NOVEL_URL, "-o", str(tmp_path))
         if argv == ["moved"]:
             (tmp_path / "Dust and Brass.epub").unlink()
         argv = []
     capsys.readouterr()
 
-    run(source, NOVEL_URL, "-o", str(tmp_path), *argv)
+    run_at(home, source, NOVEL_URL, "-o", str(tmp_path), *argv)
 
     output = capsys.readouterr()
     assert "--update" not in output.out + output.err
