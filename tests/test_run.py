@@ -8,12 +8,14 @@ from pathlib import Path
 
 import pytest
 from ebooklib import epub
+from support import Reply
 
 from lightnovel_get.epub import book_seqs
 from lightnovel_get.fetch import (
     BotCheckError,
     Fetcher,
     FetchError,
+    HostBusyError,
     LoginWallError,
     NotFoundError,
     RobotsError,
@@ -34,21 +36,31 @@ from lightnovel_get.run import (
     BookSaved,
     ChapterFailed,
     ChapterStored,
+    Checking,
     Context,
+    CoverBlocked,
     Event,
     Failed,
+    Gone,
+    HostStopped,
     Interrupted,
     LayoutChanged,
     ListPage,
+    NoBook,
+    NotOwnFile,
+    NovelChecked,
     NovelReady,
     NovelResult,
+    OpenFailed,
     StoreFailed,
+    UpdateStarted,
     Warned,
     download,
     exit_code,
     open_novel,
+    update_all,
 )
-from lightnovel_get.sources import ParseError
+from lightnovel_get.sources import ParseError, SourceError
 from lightnovel_get.store import Store, StoreError
 
 NOVEL_URL = "https://fake.test/dust-and-brass"
@@ -728,6 +740,7 @@ def test_a_novel_that_a_second_process_forgets_stops_the_run(run, store, tmp_pat
 
     assert isinstance(result.stop, StoreFailed)
     assert str(result.stop.error).startswith("The library has no ")
+    assert result.stop.gone
     assert source.requests == numbers(1, 2, 3)
     assert result.book is None
     assert not run.book.exists()
@@ -909,3 +922,460 @@ def test_a_run_leaves_no_part_file(run, store):
     run(FakeSource.of(3))
 
     assert sorted(os.listdir(run.out)) == ["Dust and Brass.epub"]
+
+
+NORTH_A = "https://north.test/amber-gate"
+NORTH_B = "https://north.test/brass-tide"
+SOUTH_C = "https://south.test/cinder-row"
+TITLES = {NORTH_A: "Amber Gate", NORTH_B: "Brass Tide", SOUTH_C: "Cinder Row"}
+
+
+@dataclass
+class ShelfNovel:
+    title: str
+    count: int
+    cover_url: str | None = None
+    page_size: int | None = None
+
+
+class Shelf:
+    """A fake site with several novels. It records each address that it gets."""
+
+    name = "fake"
+
+    def __init__(self) -> None:
+        self.novels: dict[str, ShelfNovel] = {}
+        self.failures: dict[str, BaseException] = {}
+        self.on_novel: dict[str, Callable[[], None]] = {}
+        self.requests: list[str] = []
+
+    def add(self, url: str, count: int, title: str = "", **options) -> None:
+        self.novels[url] = ShelfNovel(title or TITLES[url], count, **options)
+
+    def matches(self, url: str) -> bool:
+        return url in self.novels
+
+    def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
+        self.requests.append(url)
+        if url in self.on_novel:
+            self.on_novel[url]()
+        if url in self.failures:
+            raise self.failures[url]
+        book = self.novels[url]
+        novel = Novel(
+            title=book.title,
+            url=url,
+            authors=("Mira Okonkwo-Vale",),
+            genres=("Fantasy",),
+            status="Ongoing",
+            description="A clockmaker repairs a town that forgot the hour.",
+            cover_url=book.cover_url,
+            source=self.name,
+        )
+        refs = [
+            ChapterRef(f"{url}#{n}", f"{url}/{n}", f"Gear {n}")
+            for n in range(1, book.count + 1)
+        ]
+        size = book.page_size
+        if size is None:
+            return novel, Listed(tuple(refs))
+        count = (len(refs) - 1) // size + 1
+
+        def read_page(page: int) -> tuple[ChapterRef, ...]:
+            self.requests.append(f"{url}?page={page}")
+            if f"{url}?page={page}" in self.failures:
+                raise self.failures[f"{url}?page={page}"]
+            return tuple(refs[(page - 1) * size : page * size])
+
+        first, last = tuple(refs[:size]), tuple(refs[(count - 1) * size :])
+        return novel, Paged(size, count, first, last, read_page)
+
+    def chapter(self, ref: ChapterRef) -> str:
+        self.requests.append(ref.url)
+        if ref.url in self.failures:
+            raise self.failures[ref.url]
+        return f"<p>The clock struck {ref.title}.</p>"
+
+    def clean(self, raw: str, url: str) -> str:
+        return raw
+
+
+def shelf_context(
+    store: Store, shelf: Shelf, events: list[Event], fetcher: Fetcher | None = None
+) -> Context:
+    return Context(store, fetcher or Fetcher(), (shelf,), events.append, lambda: NOW)
+
+
+def keep(
+    store: Store,
+    shelf: Shelf,
+    url: str,
+    path: Path,
+    selection: ChapterSelection = ALL,
+) -> None:
+    ctx = shelf_context(store, shelf, [])
+    download(open_novel(shelf, url, ctx), selection, path, ctx)
+
+
+def update(
+    store: Store, shelf: Shelf, fetcher: Fetcher | None = None
+) -> tuple[list[NovelResult], list[Event]]:
+    shelf.requests.clear()
+    events: list[Event] = []
+    return update_all(shelf_context(store, shelf, events, fetcher)), events
+
+
+def skipped(title: str, skip) -> NovelResult:
+    return NovelResult(title, 0, (), (), None, None, skip=skip)
+
+
+def checked(events: list[Event]) -> list[Event]:
+    return [event for event in events if isinstance(event, UpdateStarted | Checking)]
+
+
+@pytest.fixture
+def library(store: Store, tmp_path: Path) -> tuple[Shelf, Path]:
+    shelf = Shelf()
+    shelf.add(SOUTH_C, 5)
+    shelf.add(NORTH_A, 3)
+    shelf.add(NORTH_B, 4)
+    books = tmp_path / "books"
+    keep(store, shelf, SOUTH_C, books / "c.epub")
+    keep(store, shelf, NORTH_A, books / "a.epub")
+    keep(store, shelf, NORTH_B, books / "b.epub", ChapterSelection.parse("2-"))
+    return shelf, books
+
+
+def test_update_all_runs_each_novel_with_its_remembered_book(store, library):
+    shelf, books = library
+    shelf.add(NORTH_A, 5)
+    shelf.add(NORTH_B, 6)
+
+    results, events = update(store, shelf)
+
+    assert [result.title for result in results] == [
+        "Cinder Row",
+        "Amber Gate",
+        "Brass Tide",
+    ]
+    assert shelf.requests == [
+        SOUTH_C,
+        NORTH_A,
+        f"{NORTH_A}/4",
+        f"{NORTH_A}/5",
+        NORTH_B,
+        f"{NORTH_B}/5",
+        f"{NORTH_B}/6",
+    ]
+    assert checked(events) == [
+        UpdateStarted(3),
+        Checking("Cinder Row"),
+        Checking("Amber Gate"),
+        Checking("Brass Tide"),
+    ]
+    ready = [event for event in events if isinstance(event, NovelReady)]
+    assert [event.todo_positions for event in ready] == [(), (4, 5), (5, 6)]
+    reported = [event for event in events if isinstance(event, NovelChecked)]
+    assert [event.result for event in reported] == results
+    assert [event.record.novel.url for event in reported] == [SOUTH_C, NORTH_A, NORTH_B]
+    assert results[0].book is not None and not results[0].book.changed
+    assert len(chapter_files(books / "c.epub")) == 5
+    assert len(chapter_files(books / "a.epub")) == 5
+    assert chapter_files(books / "b.epub") == [
+        f"chapter-{n:05d}.xhtml" for n in range(2, 7)
+    ]
+    assert exit_code(results) == 0
+
+
+def test_update_skips_a_novel_with_no_open_selection(store, tmp_path):
+    shelf = Shelf()
+    shelf.add(NORTH_A, 3)
+    shelf.add(NORTH_B, 3)
+    shelf.add(SOUTH_C, 3)
+    keep(store, shelf, NORTH_A, tmp_path / "a.epub", ChapterSelection.parse("1-2"))
+    store.save_novel(shelf.novel(NORTH_B)[0], 3, NOW)
+    keep(store, shelf, SOUTH_C, tmp_path / "c.epub")
+
+    results, _ = update(store, shelf)
+
+    assert results[:2] == [
+        skipped("Amber Gate", NoBook()),
+        skipped("Brass Tide", NoBook()),
+    ]
+    assert shelf.requests == [SOUTH_C]
+    assert exit_code(results) == 0
+
+
+@pytest.mark.parametrize("content", ["not a book", "a book of another novel"])
+def test_update_returns_1_when_one_novel_was_skipped(store, library, content):
+    shelf, books = library
+    path = books / "a.epub"
+    if content == "not a book":
+        path.write_bytes(b"not a book")
+    else:
+        path.write_bytes((books / "c.epub").read_bytes())
+    before = path.read_bytes()
+
+    results, _ = update(store, shelf)
+
+    assert results[1] == skipped("Amber Gate", NotOwnFile(path))
+    assert shelf.requests == [SOUTH_C, NORTH_B]
+    assert path.read_bytes() == before
+    assert exit_code(results) == 1
+
+
+BLOCKED_KINDS = [BotCheckError, LoginWallError, RobotsError, HostBusyError]
+
+
+@pytest.mark.parametrize("kind", BLOCKED_KINDS)
+@pytest.mark.parametrize("place", ["novel page", "list page", "chapter"])
+def test_update_sends_no_request_to_a_host_after_its_bot_check(
+    store, tmp_path, kind, place
+):
+    shelf = Shelf()
+    shelf.add(NORTH_A, 6, page_size=2)
+    shelf.add(NORTH_B, 3)
+    shelf.add(SOUTH_C, 3)
+    for url in (NORTH_A, NORTH_B, SOUTH_C):
+        keep(store, shelf, url, tmp_path / f"{TITLES[url]}.epub")
+    shelf.add(NORTH_A, 9, page_size=2)
+    shelf.add(SOUTH_C, 4)
+    failing = {
+        "novel page": NORTH_A,
+        "list page": f"{NORTH_A}?page=3",
+        "chapter": f"{NORTH_A}/7",
+    }[place]
+    shelf.failures[failing] = kind(failing, "refused")
+
+    results, _ = update(store, shelf)
+
+    assert shelf.requests[-3:] == [failing, SOUTH_C, f"{SOUTH_C}/4"]
+    assert NORTH_B not in shelf.requests
+    assert results[1] == skipped("Brass Tide", HostStopped("north.test"))
+    assert exit_code(results) == 1
+
+
+@pytest.mark.parametrize("place", ["novel page", "chapter"])
+def test_update_examines_the_next_novel_of_a_host_after_a_network_failure(
+    store, library, place
+):
+    shelf, _ = library
+    shelf.add(NORTH_A, 4)
+    failing = {"novel page": NORTH_A, "chapter": f"{NORTH_A}/4"}[place]
+    shelf.failures[failing] = FetchError(failing, "HTTP 503 (after 4 attempts)")
+
+    results, _ = update(store, shelf)
+
+    assert shelf.requests[-2:] == [failing, NORTH_B]
+    assert results[2].title == "Brass Tide" and results[2].skip is None
+    assert exit_code(results) == 1
+
+
+def test_update_ends_the_loop_after_ctrl_c_in_a_chapter(store, library):
+    shelf, _ = library
+    shelf.add(NORTH_A, 5)
+    shelf.failures[f"{NORTH_A}/5"] = KeyboardInterrupt()
+
+    results, events = update(store, shelf)
+
+    assert [result.title for result in results] == ["Cinder Row", "Amber Gate"]
+    assert results[1].stop == Interrupted()
+    assert shelf.requests == [SOUTH_C, NORTH_A, f"{NORTH_A}/4", f"{NORTH_A}/5"]
+    assert checked(events)[-1] == Checking("Amber Gate")
+    assert exit_code(results) == 130
+
+
+def test_ctrl_c_at_a_novel_page_leaves_update_all(store, library):
+    shelf, _ = library
+    shelf.failures[NORTH_A] = KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        update(store, shelf)
+
+    assert shelf.requests == [SOUTH_C, NORTH_A]
+
+
+def titles_in(store: Store) -> list[str]:
+    return [record.novel.title for record in store.novels()]
+
+
+def test_update_sends_no_request_for_a_novel_that_went_away_before_its_turn(
+    store, library, tmp_path
+):
+    shelf, _ = library
+    shelf.requests.clear()
+    other = Store.open(tmp_path / "library")
+
+    def forget_at_amber(event: Event) -> None:
+        if event == Checking("Amber Gate"):
+            other.forget(other.novel_at(NORTH_B).id)
+
+    try:
+        results = update_all(
+            Context(store, Fetcher(), (shelf,), forget_at_amber, lambda: NOW)
+        )
+    finally:
+        other.close()
+
+    assert results[2] == skipped("Brass Tide", Gone())
+    assert NORTH_B not in shelf.requests
+    assert titles_in(store) == ["Cinder Row", "Amber Gate"]
+    assert exit_code(results) == 0
+
+
+def test_update_makes_no_row_for_a_novel_that_went_away_during_its_page_request(
+    store, library, tmp_path
+):
+    shelf, _ = library
+    shelf.add(NORTH_B, 6)
+
+    def forget() -> None:
+        other = Store.open(tmp_path / "library")
+        try:
+            other.forget(other.novel_at(NORTH_B).id)
+        finally:
+            other.close()
+
+    shelf.on_novel[NORTH_B] = forget
+
+    results, _ = update(store, shelf)
+
+    assert results[2] == skipped("Brass Tide", Gone())
+    assert shelf.requests == [SOUTH_C, NORTH_A, NORTH_B]
+    assert titles_in(store) == ["Cinder Row", "Amber Gate"]
+    assert exit_code(results) == 0
+
+
+def test_update_gives_one_line_for_an_error_before_the_download(store, library):
+    shelf, _ = library
+    shelf.failures[NORTH_A] = NotFoundError(NORTH_A, "HTTP 404")
+    shelf.add(NORTH_B, 1)
+    del shelf.novels[SOUTH_C]
+
+    results, _ = update(store, shelf)
+
+    errors = [result.skip.error for result in results]
+    assert [type(error) for error in errors] == [
+        SourceError,
+        NotFoundError,
+        SelectionError,
+    ]
+    assert shelf.requests == [NORTH_A, NORTH_B]
+    assert exit_code(results) == 1
+
+
+def test_update_gives_one_line_for_a_store_error_of_the_novel_page(store, library):
+    shelf, _ = library
+    shelf.name = "other"
+
+    results, _ = update(store, shelf)
+
+    assert [type(result.skip) for result in results] == [OpenFailed] * 3
+    assert [type(result.skip.error) for result in results] == [StoreError] * 3
+    assert shelf.requests == [SOUTH_C, NORTH_A, NORTH_B]
+    assert exit_code(results) == 1
+
+
+@pytest.mark.parametrize(
+    ("skip", "code"),
+    [
+        (NoBook(), 0),
+        (Gone(), 0),
+        (NotOwnFile(Path("a.epub")), 1),
+        (HostStopped("north.test"), 1),
+        (OpenFailed(FetchError("u", "r")), 1),
+    ],
+)
+def test_exit_code_of_each_skip(skip, code):
+    assert exit_code([skipped("Amber Gate", skip)]) == code
+
+
+CHALLENGE = Reply(
+    status=403,
+    body=b"<!DOCTYPE html><title>Just a moment...</title>",
+    headers={"cf-mitigated": "challenge"},
+)
+LOGIN = Reply(status=302, headers={"Location": "/auth/login"})
+NO_COVERS = Reply(body=b"User-agent: *\nDisallow: /covers/\n")
+
+
+def blocking_site(serve, block: str):
+    if block == "robots rule":
+        return serve(robots=NO_COVERS)
+    return serve({"bot check": CHALLENGE, "login page": LOGIN}[block])
+
+
+@pytest.mark.parametrize("block", ["bot check", "login page", "robots rule"])
+def test_a_blocked_cover_on_another_host_stops_the_requests_to_that_host(
+    store, tmp_path, serve, block
+):
+    server = blocking_site(serve, block)
+    local = f"{server.url}/dust-and-brass"
+    shelf = Shelf()
+    shelf.add(NORTH_A, 2)
+    shelf.add(SOUTH_C, 2)
+    shelf.add(local, 2, title="Dust and Brass")
+    for url in (NORTH_A, SOUTH_C, local):
+        keep(store, shelf, url, tmp_path / f"{shelf.novels[url].title}.epub")
+    shelf.add(NORTH_A, 2, cover_url=f"{server.url}/covers/amber.png")
+    shelf.add(SOUTH_C, 2, cover_url=f"{server.url}/covers/cinder.png")
+
+    results, events = update(store, shelf, Fetcher(delay=0))
+
+    requested = [] if block == "robots rule" else ["/covers/amber.png"]
+    assert server.paths == ["/robots.txt", *requested]
+    warnings = [event.text for event in events if isinstance(event, Warned)]
+    assert len(warnings) == 2
+    assert warnings[1] == (
+        "Warning: the book will have no cover. "
+        "The tool sends no more requests to 127.0.0.1 in this run."
+    )
+    assert results[2] == skipped("Dust and Brass", HostStopped("127.0.0.1"))
+    assert shelf.requests == [NORTH_A, SOUTH_C]
+    assert [result.skip for result in results[:2]] == [None, None]
+
+
+def three_on_one_server(store, tmp_path, server) -> tuple[Shelf, list[str]]:
+    urls = [
+        f"{server.url}/amber-gate",
+        f"{server.url}/brass-tide",
+        server.url.replace("127.0.0.1", "localhost") + "/cinder-row",
+    ]
+    shelf = Shelf()
+    for url, title in zip(urls, ["Amber Gate", "Brass Tide", "Cinder Row"]):
+        shelf.add(url, 2, title=title)
+        keep(store, shelf, url, tmp_path / f"{title}.epub")
+    shelf.add(urls[0], 2, "Amber Gate", cover_url=f"{server.url}/covers/amber.png")
+    return shelf, urls
+
+
+@pytest.mark.parametrize("block", ["bot check", "login page"])
+def test_a_cover_that_stops_its_novel_stops_the_requests_to_that_host(
+    store, tmp_path, serve, block
+):
+    server = blocking_site(serve, block)
+    shelf, urls = three_on_one_server(store, tmp_path, server)
+
+    results, _ = update(store, shelf, Fetcher(delay=0))
+
+    assert server.paths == ["/robots.txt", "/covers/amber.png"]
+    skip = results[0].skip
+    assert isinstance(skip, OpenFailed) and isinstance(skip.error, CoverBlocked)
+    assert results[1] == skipped("Brass Tide", HostStopped("127.0.0.1"))
+    assert shelf.requests == [urls[0], urls[2]]
+    assert exit_code(results) == 1
+
+
+def test_a_robots_rule_for_a_cover_on_the_host_of_its_novel_does_not_stop_the_host(
+    store, tmp_path, serve
+):
+    server = serve(robots=NO_COVERS)
+    shelf, urls = three_on_one_server(store, tmp_path, server)
+
+    results, events = update(store, shelf, Fetcher(delay=0))
+
+    assert server.paths == ["/robots.txt"]
+    assert [result.skip for result in results] == [None, None, None]
+    assert shelf.requests == urls
+    assert len([event for event in events if isinstance(event, Warned)]) == 1
+    assert exit_code(results) == 0

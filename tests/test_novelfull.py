@@ -663,7 +663,11 @@ def test_a_short_list_page_ends_the_list_before_the_count_of_the_novel_page(
     assert shelves(book) == list(range(101, 108))
     shown = capsys.readouterr()
     assert shown.err == ""
-    assert shown.out.splitlines()[-1].startswith(f"Saved {book} (7 of 7 chapters, ")
+    assert shown.out.splitlines()[-2].startswith(f"Saved {book} (7 of 7 chapters, ")
+    assert (
+        shown.out.splitlines()[-1]
+        == "To get new chapters later, type: lightnovel-get --update"
+    )
     assert fetcher.requests == [
         pages.list_url(1),
         pages.list_url(3),
@@ -947,9 +951,14 @@ def test_a_repeated_or_missing_link_numbers_the_chapters_with_no_gap_to_the_end_
     shown = capsys.readouterr()
     assert shown.err == ""
     saved = last - first + 1
-    assert shown.out.splitlines()[-1].startswith(
+    later = chapters in ("all", "100-")
+    lines = shown.out.splitlines()
+    assert lines[-2 if later else -1].startswith(
         f"Saved {path} ({saved} of {saved} chapters, "
     )
+    assert (
+        lines[-1] == "To get new chapters later, type: lightnovel-get --update"
+    ) is later
     assert f" {saved}/{saved} " in shown.out
     assert list_requests(fetcher) == [pages.list_url(page) for page in list_pages]
     assert [url for url in fetcher.requests if "/chapter-" in url] == [
@@ -1036,11 +1045,9 @@ def test_a_file_name_of_the_output_is_kept_when_the_list_ends_before_the_count(
     assert code == 0
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["lanterns.epub"]
     assert shelves(target) == [shelf_at(n, 70) for n in range(1, 120)]
-    assert (
-        capsys.readouterr()
-        .out.splitlines()[-1]
-        .startswith(f"Saved {target} (119 of 119 chapters, ")
-    )
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2].startswith(f"Saved {target} (119 of 119 chapters, ")
+    assert lines[-1] == "To get new chapters later, type: lightnovel-get --update"
 
 
 @pytest.mark.parametrize(
