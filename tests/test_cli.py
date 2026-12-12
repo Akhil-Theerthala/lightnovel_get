@@ -5808,8 +5808,8 @@ def test_a_run_that_stores_chapters_of_an_open_selection_names_update_last(
 
     assert code == 0
     output = capsys.readouterr()
-    assert output.out.splitlines()[-2:] == [
-        f"Saved {tmp_path}/Dust and Brass.epub (3 of 3 chapters, 4.0 kB)",
+    assert masked(output.out).splitlines()[-2:] == [
+        f"Saved {tmp_path}/Dust and Brass.epub (3 of 3 chapters, SIZE)",
         LATER,
     ]
     assert output.err == ""
@@ -6011,3 +6011,20 @@ def test_each_first_line_of_a_novel_in_update(events, out, err):
     sink.close()
 
     assert [f.getvalue() for f in consoles] == [out, err]
+
+
+@pytest.mark.parametrize(("argv", "delay"), [([], 1.0), (["--delay", "2.5"], 2.5)])
+def test_update_gives_its_delay_to_the_fetch_client(
+    home, shelf, monkeypatch, argv, delay
+):
+    delays = []
+
+    def fetcher(**options):
+        delays.append(options["delay"])
+        return Fetcher(**{**options, "delay": 0})
+
+    monkeypatch.setattr("lightnovel_get.cli.Fetcher", fetcher)
+
+    assert on_shelf(home, shelf, "--update", *argv) == 0
+
+    assert delays == [delay]
