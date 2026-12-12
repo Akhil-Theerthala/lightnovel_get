@@ -486,13 +486,13 @@ def _stop_text(result: NovelResult, total: int | None, novel: Novel) -> str | No
                 " has probably changed, and this version of the tool cannot read it."
             )
         case StoreFailed(gone=True):
-            return f'"{result.title}" is not in your library now. {_FORGOTTEN}'
+            return (
+                f'"{result.title}" is not in your library now.'
+                " A --forget command removed it during this run."
+            )
         case StoreFailed(error=error):
             return str(error)
     return None
-
-
-_FORGOTTEN = "A --forget command removed it during this run."
 
 
 def _list(store: Store, out: Console) -> int:
@@ -704,7 +704,6 @@ class ConsoleSink:
         self._gated = False
         self.finish()
 
-    # In --update, each line of a novel waits for its first line.
     def lead(self, console: Console, text: str, style: str | None = None) -> None:
         self.finish()
         _say(console, text, style=style)
