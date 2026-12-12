@@ -28,9 +28,9 @@ Type the name of the novel after the command. You do not need quotes:
 lightnovel-get the lantern archivist
 ```
 
-The tool looks for the name in its library first. The library has each novel that you downloaded before. The name matches a novel when it is equal to the title, or to a text that you typed before for that novel, after these changes: the Unicode form NFKC, lower case, a space for each punctuation mark and symbol, and no `the`, `a` or `an` at the start. When the name matches, the tool sends no search.
+The tool looks for the name in its library first. The library has each novel that you downloaded before. To compare the texts, the tool makes these changes to the name, to each title and to each text that you typed before: the Unicode form NFKC, lower case, a space for each punctuation mark and symbol, and no `the`, `a` or `an` at the start. The name matches a novel when something of the name stays after these changes, and the name is then equal to the title of the novel or to a text that you typed before for that novel. A name of which nothing stays after these changes, such as `the` or `!!!`, matches no title and no remembered text, and the library does not remember it. When the name matches, the tool sends no search.
 
-For each other name, the tool sends the name to the search of each site. A `-` or a `_` in the name becomes a space. When the search gives no result, the tool tries shorter queries from the words of the name. If exactly one result has the title that you typed, after the same changes, the tool opens that novel and does not ask which novel you want. Each other result gives a numbered list of at most 5 results, and in a terminal the tool asks which novel you want:
+For each other name, the tool sends the name to the search of each site. A `-` or a `_` in the name becomes a space. When the search gives no result, and two different words or more stay after these changes, the tool tries shorter queries from the words of the name. If something of the name stays after these changes, and then exactly one result has a title that is equal to the name, the tool opens that novel and does not ask which novel you want. Each other result gives a numbered list of at most 5 results, and in a terminal the tool asks which novel you want:
 
 ```text
 $ lightnovel-get lantern archivst
@@ -40,7 +40,7 @@ Novelfull has no title "lantern archivst". Results for "lantern":
 Which novel? Type a number, or press Enter for 1:
 ```
 
-A result that is in your library has `(in your library)` after its title. When the page of the novel that you selected opens, the library remembers the text that you typed for that novel. The next time, the same text finds that novel in the library, unless a different library novel has that text as its title, and the tool sends no search and does not ask which novel you want.
+A result that is in your library has `(in your library)` after its title. When the page of the novel that you selected opens, the library remembers the text that you typed for that novel, if something of the text stays after these changes. After the library remembers a text, the same text finds that novel in the library the next time, unless a different library novel has that text as its title, and the tool sends no search and does not ask which novel you want.
 
 When the input is not a terminal, the tool cannot ask. It then shows the list with the address of each result under it, and stops with exit code 2. Give the address of the novel in the next command.
 
