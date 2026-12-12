@@ -63,6 +63,28 @@ def test_challenge_flag_sends_the_header(start_site):
         assert reply.headers["cf-mitigated"] == "challenge"
 
 
+def test_challenge_novel_flag_answers_each_novel_page_with_the_bot_check(start_site):
+    server = start_site("--challenge-novel", "--chapters", "60")
+    novel_pages = [f"/{SLUG}.html", f"/{SLUG}.html?page=2", "/dust-and-brass.html"]
+    other_paths = [
+        "/robots.txt",
+        "/search?keyword=lantern",
+        chapter_path(1),
+        "/dust-and-brass/chapter-1.html",
+        fixture_site.COVER_PATH,
+        "/uploads/thumbs/dust-and-brass.jpg",
+    ]
+
+    first = [get(server, path) for path in novel_pages]
+    others = [get(server, path).status_code for path in other_paths]
+    again = get(server, f"/{SLUG}.html")
+
+    for reply in (*first, again):
+        assert reply.status_code == 403
+        assert reply.headers["cf-mitigated"] == "challenge"
+    assert others == [404, 200, 200, 200, 200, 200]
+
+
 def test_chapters_flag_sets_the_number_of_chapters(start_site):
     server = start_site("--chapters", "5")
 

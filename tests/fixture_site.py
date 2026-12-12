@@ -14,6 +14,8 @@ from urllib.parse import parse_qs, urlsplit
 from bs4 import BeautifulSoup
 from novelfull_pages import (
     DUST_COVER_PATH,
+    DUST_URL,
+    NOVEL_URL,
     chapter_links,
     chapter_page,
     chapter_path,
@@ -26,6 +28,7 @@ from support import PNG, FixtureServer, Reply
 
 COVER_PATH = "/uploads/thumbs/lantern-archivist.jpg"
 COVER_PATHS = frozenset({COVER_PATH, DUST_COVER_PATH})
+NOVEL_PATHS = frozenset({urlsplit(NOVEL_URL).path, urlsplit(DUST_URL).path})
 LOGIN_PATH = "/auth/login"
 HTML = {"Content-Type": "text/html; charset=utf-8"}
 CHALLENGE = Reply(
@@ -65,6 +68,7 @@ class Faults:
     login_wall: int | None
     robots: bytes | None
     robots_status: int | None
+    challenge_novel: bool
 
 
 class FixtureSite:
@@ -97,13 +101,15 @@ class FixtureSite:
                 self._blocked = CHALLENGE_PAGE
         if self._blocked is not None:
             return self._blocked
+        route, _, query = path.partition("?")
+        if self._faults.challenge_novel and route in NOVEL_PATHS:
+            return CHALLENGE
         if path == "/robots.txt" and self._faults.robots_status is not None:
             return Reply(status=self._faults.robots_status)
         if number is not None and (fault := self._chapter_fault(number)):
             return fault
         if path in COVER_PATHS and not self._faults.no_cover:
             return Reply(body=PNG, headers={"Content-Type": "image/png"})
-        route, _, query = path.partition("?")
         if route == "/search":
             keyword = parse_qs(query).get("keyword", [""])[0]
             page = search_page(keyword, self._lantern_latest)
@@ -238,6 +244,11 @@ def _parser() -> argparse.ArgumentParser:
         help="answer /robots.txt with STATUS",
     )
     parser.add_argument(
+        "--challenge-novel",
+        action="store_true",
+        help="answer the page of each novel and each list page of it with a bot check",
+    )
+    parser.add_argument(
         "--insert-before",
         type=int,
         action="append",
@@ -264,6 +275,7 @@ def build(argv: Sequence[str]) -> FixtureServer:
         login_wall=args.login_wall,
         robots=args.robots.read_bytes() if args.robots is not None else None,
         robots_status=args.robots_status,
+        challenge_novel=args.challenge_novel,
     )
     novel_site = FixtureSite(args.chapters, faults, args.insert_before)
     return FixtureServer(
