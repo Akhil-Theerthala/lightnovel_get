@@ -6,7 +6,9 @@ import io
 import re
 import shlex
 import sqlite3
+import sys
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,7 +20,16 @@ from rich.cells import cell_len
 from rich.console import Console
 from support import JPEG, Reply
 
-from lightnovel_get.cli import ConsoleSink, main
+from lightnovel_get.cli import (
+    ConsoleSink,
+    ForgetCommand,
+    GetCommand,
+    LibraryCommand,
+    UpdateCommand,
+    UsageError,
+    main,
+    parse_command,
+)
 from lightnovel_get.fetch import (
     BotCheckError,
     Fetcher,
@@ -29,7 +40,15 @@ from lightnovel_get.fetch import (
     RobotsError,
     Waiting,
 )
-from lightnovel_get.model import Access, ChapterRef, Listed, Novel, Paged
+from lightnovel_get.model import (
+    Access,
+    ChapterRef,
+    ChapterSelection,
+    Listed,
+    Novel,
+    Paged,
+    State,
+)
 from lightnovel_get.run import ChapterStored, ListPage, NovelReady, Warned
 from lightnovel_get.sources import Hit, ParseError
 from lightnovel_get.sources.novelfull import NovelfullSource
@@ -1482,8 +1501,12 @@ def test_a_typed_address_with_a_character_that_is_not_printable_shows_a_replacem
 
 
 USAGE_LINE = (
-    "usage: lightnovel-get [NOVEL ...] [-c SPEC] [-o PATH] [--source NAME] "
-    "[--delay SECONDS] [--version]\n"
+    "usage: lightnovel-get [NOVEL ...] [-c SPEC] [-o PATH] [--source NAME]"
+    " [--delay SECONDS]\n"
+    "       lightnovel-get --update [--delay SECONDS]\n"
+    "       lightnovel-get --list\n"
+    "       lightnovel-get --forget NOVEL ...\n"
+    "       lightnovel-get --version\n"
 )
 
 
@@ -1532,8 +1555,12 @@ def test_an_argument_error_with_printable_text_has_the_usage_line_and_the_messag
     err = argument_error(capsysbinary, monkeypatch, "x", "--delay", "abc")
 
     assert err == (
-        b"usage: lightnovel-get [NOVEL ...] [-c SPEC] [-o PATH] [--source NAME] "
-        b"[--delay SECONDS] [--version]\n"
+        b"usage: lightnovel-get [NOVEL ...] [-c SPEC] [-o PATH] [--source NAME]"
+        b" [--delay SECONDS]\n"
+        b"       lightnovel-get --update [--delay SECONDS]\n"
+        b"       lightnovel-get --list\n"
+        b"       lightnovel-get --forget NOVEL ...\n"
+        b"       lightnovel-get --version\n"
         b"lightnovel-get: error: argument --delay: 'abc' is not a number\n"
     )
 
@@ -3635,7 +3662,7 @@ def test_the_help_gives_the_words_and_the_search_of_each_source(capsys, monkeypa
     lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
     assert lines[0] == (
         "usage: lightnovel-get [NOVEL ...] [-c SPEC] [-o PATH] [--source NAME]"
-        " [--delay SECONDS] [--version]"
+        " [--delay SECONDS]"
     )
     assert "NOVEL the novel name, or the novel address" in lines
     assert (
@@ -4677,3 +4704,989 @@ def test_a_misspelled_name_on_the_local_site_sends_three_queries_and_returns_2(
         "/search?keyword=lantern",
     ]
     assert capsys.readouterr().err == "Give the address of the novel.\n"
+
+
+ONE_FLAG = "give only one of --update, --list and --forget"
+FORGET_WORDS = (
+    "--forget needs the title of a novel, or its number in the table of --list"
+)
+
+
+def get(novel: str | None, **fields) -> GetCommand:
+    return GetCommand(
+        novel,
+        fields.get("chapters"),
+        fields.get("output"),
+        fields.get("source"),
+        fields.get("delay", 1.0),
+    )
+
+
+@pytest.fixture
+def nothing_outside(monkeypatch):
+    def refuse(*args, **options):
+        raise AssertionError("the command made a fetch client or read a terminal")
+
+    monkeypatch.setattr("lightnovel_get.cli.Fetcher", refuse)
+    monkeypatch.setattr("lightnovel_get.cli.Store.open", refuse)
+    monkeypatch.setattr("sys.stdin.isatty", refuse)
+
+
+@pytest.mark.parametrize(
+    ("argv", "command"),
+    [
+        (["--update"], UpdateCommand(1.0)),
+        (["--update", "--delay", "0"], UpdateCommand(0.0)),
+        (["--delay", "2.5", "--update"], UpdateCommand(2.5)),
+        (["update"], get("update")),
+        (["update", "of", "the", "heavens"], get("update of the heavens")),
+        (["--list"], LibraryCommand()),
+        (["library"], get("library")),
+        (["library", "of", "dust"], get("library of dust")),
+        (["list"], get("list")),
+        (["get"], get("get")),
+        (["get", "update"], get("get update")),
+        (["forget", "dust", "and", "brass"], get("forget dust and brass")),
+        (["--forget", "dust", "and", "brass"], ForgetCommand("dust and brass")),
+        (["dust", "and", "brass", "--forget"], ForgetCommand("dust and brass")),
+        (["dust", "--forget", "and", "brass"], ForgetCommand("dust and brass")),
+        (["--forget", "dust  and", "brass"], ForgetCommand("dust  and brass")),
+        (["--forget", "2"], ForgetCommand("2")),
+        (["--forg", "dust"], ForgetCommand("dust")),
+        (["--", "--update"], get("--update")),
+        (["--forget", "--", "--list"], ForgetCommand("--list")),
+        ([], get(None)),
+        (
+            ["dust", "-c", "1-3", "-o", "out", "--source", "fake", "--delay", "2"],
+            get(
+                "dust",
+                chapters=ChapterSelection.parse("1-3"),
+                output=Path("out"),
+                source="fake",
+                delay=2.0,
+            ),
+        ),
+    ],
+)
+def test_parse_command(nothing_outside, argv, command):
+    assert parse_command(argv) == command
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--update", "--list"], ONE_FLAG),
+        (["--update", "--forget", "dust"], ONE_FLAG),
+        (["--list", "--forget", "dust"], ONE_FLAG),
+        (["--forget", "dust", "--update", "--list"], ONE_FLAG),
+        (["--update", "dust"], "--update takes no novel name"),
+        (["dust", "--update"], "--update takes no novel name"),
+        (["dust", "--update", "brass"], "--update takes no novel name"),
+        (["--list", "dust"], "--list takes no novel name"),
+        (["dust", "--list"], "--list takes no novel name"),
+        (["dust", "--list", "brass"], "--list takes no novel name"),
+        (["--forget"], FORGET_WORDS),
+        (["--forget", "--delay", "0"], FORGET_WORDS),
+        (["--update", "-c", "1-3"], "--update does not take -c"),
+        (["--update", "--chapters", "1-3"], "--update does not take -c"),
+        (["--update", "-c", "nonsense"], "--update does not take -c"),
+        (["--update", "-o", "out"], "--update does not take -o"),
+        (["--update", "--output", "out"], "--update does not take -o"),
+        (["--update", "--source", "fake"], "--update does not take --source"),
+        (["--list", "-c", "1"], "--list does not take -c"),
+        (["--list", "--chapters", "1"], "--list does not take -c"),
+        (["--list", "-o", "out"], "--list does not take -o"),
+        (["--list", "--output", "out"], "--list does not take -o"),
+        (["--list", "--source", "fake"], "--list does not take --source"),
+        (["--list", "--delay", "0"], "--list does not take --delay"),
+        (["--list", "--delay", "1.0"], "--list does not take --delay"),
+        (["--forget", "dust", "-c", "1"], "--forget does not take -c"),
+        (["--forget", "dust", "--chapters", "1"], "--forget does not take -c"),
+        (["--forget", "dust", "-o", "out"], "--forget does not take -o"),
+        (["--forget", "dust", "--output", "out"], "--forget does not take -o"),
+        (["--forget", "dust", "--source", "fake"], "--forget does not take --source"),
+        (["--forget", "dust", "--delay", "1"], "--forget does not take --delay"),
+        (["--update", "--list", "dust", "-c", "1"], ONE_FLAG),
+        (["--update", "dust", "-c", "1"], "--update takes no novel name"),
+        (["--list", "--delay", "1", "-c", "1"], "--list does not take -c"),
+        (["--update", "--source", "fake", "-o", "out"], "--update does not take -o"),
+        (
+            ["--forget", "x", "--delay", "1", "--source", "y"],
+            "--forget does not take --source",
+        ),
+        (
+            ["dust", "-c", "5-2"],
+            "--chapters: '5-2' is not valid. The start is after the end.",
+        ),
+    ],
+)
+def test_parse_command_refuses_a_line_that_a_flag_does_not_take(
+    nothing_outside, argv, message
+):
+    with pytest.raises(UsageError) as refused:
+        parse_command(argv)
+
+    assert str(refused.value) == message
+
+
+def no_sources(fetcher):
+    raise AssertionError("the command called make_sources")
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--update", "--list"], ONE_FLAG),
+        (["--update", "dust"], "--update takes no novel name"),
+        (["--forget"], FORGET_WORDS),
+        (["--list", "--output", "out"], "--list does not take -o"),
+        (["--update", "-c", "1-3"], "--update does not take -c"),
+    ],
+)
+def test_a_line_that_a_flag_does_not_take_is_a_usage_error_before_the_library(
+    tmp_path, capsys, argv, message
+):
+    home = tmp_path / "library"
+
+    code = main(argv, make_sources=no_sources, home=home)
+
+    assert code == 2
+    assert not home.exists()
+    assert capsys.readouterr() == (
+        "",
+        f"{USAGE_LINE}lightnovel-get: error: {message}\n",
+    )
+
+
+def test_an_error_of_the_parser_comes_before_an_error_of_a_flag(
+    capsysbinary, monkeypatch
+):
+    err = argument_error(
+        capsysbinary, monkeypatch, "--update", "--list", "--delay", "x"
+    )
+
+    assert (
+        err
+        == (
+            f"{USAGE_LINE}lightnovel-get: error: argument --delay: 'x' is not a number\n"
+        ).encode()
+    )
+
+
+def test_the_help_gives_each_flag_and_the_default_of_the_chapters(capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "300")
+
+    with pytest.raises(SystemExit) as stopped:
+        main(["--help"], make_sources=no_sources, home=Path("unused"))
+
+    assert stopped.value.code == 0
+    lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    assert "--update download the new chapters of each novel in the library" in lines
+    assert "--list show the novels in the library" in lines
+    assert (
+        "--forget remove a novel from the library, by its title or by its number in"
+        " the table of --list"
+    ) in lines
+    assert (
+        "-c, --chapters SPEC the chapters to download: all, or a list such as 1-50,"
+        " 60, 100-, -20 (default: the selection that the library remembers for the"
+        " novel, else the answer to a question when the input is a terminal and no"
+        " chapter of the novel is stored, else all)"
+    ) in lines
+
+
+AMBER = "https://north.test/amber-gate"
+BRASS = "https://north.test/brass-tide"
+CINDER = "https://south.test/cinder-row"
+SHELF_TITLES = {AMBER: "Amber Gate", BRASS: "Brass Tide", CINDER: "Cinder Row"}
+
+
+class Shelf:
+    """The novels of one invented site. It records each address that it gets."""
+
+    name = "fake"
+
+    def __init__(self) -> None:
+        self.counts = {AMBER: 3, BRASS: 2, CINDER: 4}
+        self.covers: dict[str, str] = {}
+        self.paged: set[str] = set()
+        self.failures: dict[str, BaseException] = {}
+        self.on_novel: dict[str, Callable[[], None]] = {}
+        self.requests: list[str] = []
+
+    def matches(self, url: str) -> bool:
+        return url in self.counts
+
+    def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
+        self.requests.append(url)
+        if url in self.on_novel:
+            self.on_novel[url]()
+        if url in self.failures:
+            raise self.failures[url]
+        novel = a_novel(
+            title=SHELF_TITLES[url], url=url, cover_url=self.covers.get(url)
+        )
+        refs = [
+            ChapterRef(f"{url}#{n}", f"{url}/{n}", f"Gear {n}")
+            for n in range(1, self.counts[url] + 1)
+        ]
+        if url not in self.paged:
+            return novel, Listed(tuple(refs))
+        count = (len(refs) - 1) // 2 + 1
+
+        def read_page(page: int) -> tuple[ChapterRef, ...]:
+            address = f"{url}?page={page}"
+            self.requests.append(address)
+            if address in self.failures:
+                raise self.failures[address]
+            return tuple(refs[(page - 1) * 2 : page * 2])
+
+        return novel, Paged(
+            2, count, tuple(refs[:2]), tuple(refs[(count - 1) * 2 :]), read_page
+        )
+
+    def chapter(self, ref: ChapterRef) -> str:
+        self.requests.append(ref.url)
+        if ref.url in self.failures:
+            raise self.failures[ref.url]
+        return f"<p>The clock struck {ref.title}.</p>"
+
+    def clean(self, raw: str, url: str) -> str:
+        return raw
+
+
+def on_shelf(home: Path, shelf: Shelf, *argv: str) -> int:
+    return main(list(argv), make_sources=lambda fetcher: (shelf,), home=home)
+
+
+@pytest.fixture
+def books(tmp_path) -> Path:
+    return tmp_path / "user" / "Books"
+
+
+@pytest.fixture
+def shelf(home, books, capsys) -> Shelf:
+    shelf = Shelf()
+    for url in (AMBER, BRASS, CINDER):
+        assert on_shelf(home, shelf, url, "-o", str(books)) == 0
+    shelf.requests.clear()
+    capsys.readouterr()
+    return shelf
+
+
+def update_lines(capsys) -> tuple[list[str], list[str]]:
+    output = capsys.readouterr()
+    return masked(output.out).splitlines(), output.err.splitlines()
+
+
+CHECKING = "Checking 3 novels in your library..."
+AMBER_SAME = "Amber Gate: no new chapters. The book did not change."
+BRASS_SAME = "Brass Tide: no new chapters. The book did not change."
+CINDER_SAME = "Cinder Row: no new chapters. The book did not change."
+
+
+def test_update_prints_the_first_line_of_each_novel_before_its_other_lines(
+    home, shelf, capsys
+):
+    shelf.counts[AMBER] = 5
+    shelf.counts[CINDER] = 5
+
+    code = on_shelf(home, shelf, "--update")
+
+    assert code == 0
+    assert update_lines(capsys) == (
+        [
+            CHECKING,
+            "Amber Gate: 2 new chapters (4-5).",
+            "Chapters BAR 5/5 T T Gear 5",
+            "Saved ~/Books/Amber Gate.epub (5 of 5 chapters, SIZE)",
+            BRASS_SAME,
+            "Cinder Row: 1 new chapter (5).",
+            "Chapters BAR 5/5 T T Gear 5",
+            "Saved ~/Books/Cinder Row.epub (5 of 5 chapters, SIZE)",
+        ],
+        [],
+    )
+    assert shelf.requests == [
+        AMBER,
+        f"{AMBER}/4",
+        f"{AMBER}/5",
+        BRASS,
+        CINDER,
+        f"{CINDER}/5",
+    ]
+
+
+def test_update_counts_one_novel_with_the_word_novel(home, books, capsys):
+    shelf = Shelf()
+    on_shelf(home, shelf, AMBER, "-o", str(books))
+    capsys.readouterr()
+
+    assert on_shelf(home, shelf, "--update") == 0
+
+    assert update_lines(capsys) == (
+        ["Checking 1 novel in your library...", AMBER_SAME],
+        [],
+    )
+
+
+def forget_brass(home: Path) -> None:
+    store = Store.open(home)
+    try:
+        store.forget(store.novel_at(BRASS).id)
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("case", "out", "err", "code"),
+    [
+        (
+            "no book",
+            (
+                "Brass Tide: no book to update. To make one, type:"
+                " lightnovel-get https://north.test/brass-tide"
+            ),
+            None,
+            0,
+        ),
+        (
+            "a file that the tool did not write",
+            None,
+            (
+                "Brass Tide: ~/Books/Brass Tide.epub exists and this tool did not write it"
+                " for this novel. The book was not updated."
+            ),
+            1,
+        ),
+        (
+            "an error of its page",
+            None,
+            (
+                "Brass Tide: The request for https://north.test/brass-tide failed:"
+                " HTTP 500 (after 4 attempts)."
+            ),
+            1,
+        ),
+        (
+            "no source",
+            None,
+            (
+                "Brass Tide: No source supports https://north.test/brass-tide."
+                " Sources: fake."
+            ),
+            1,
+        ),
+        ("gone before its turn", "Brass Tide: not in your library now.", None, 0),
+        ("gone during its page", "Brass Tide: not in your library now.", None, 0),
+    ],
+)
+def test_update_gives_one_line_for_a_novel_that_it_does_not_download(
+    home, books, shelf, capsys, case, out, err, code
+):
+    if case == "no book":
+        forget_brass(home)
+        on_shelf(home, shelf, BRASS, "-c", "1-2", "-o", str(books / "part"))
+        capsys.readouterr()
+        shelf.requests.clear()
+    elif case == "a file that the tool did not write":
+        (books / "Brass Tide.epub").write_bytes(b"a file of the owner")
+    elif case == "an error of its page":
+        shelf.failures[BRASS] = FetchError(BRASS, "HTTP 500 (after 4 attempts)")
+    elif case == "no source":
+        del shelf.counts[BRASS]
+    elif case == "gone before its turn":
+        shelf.on_novel[AMBER] = lambda: forget_brass(home)
+    else:
+        shelf.on_novel[BRASS] = lambda: forget_brass(home)
+
+    assert on_shelf(home, shelf, "--update") == code
+
+    assert f"{BRASS}/1" not in shelf.requests
+    assert shelf.requests[0] == AMBER
+    lines = [line for line in (AMBER_SAME, out, CINDER_SAME) if line]
+    if case == "no book":
+        lines = [AMBER_SAME, CINDER_SAME, out]
+    assert update_lines(capsys) == ([CHECKING, *lines], [err] if err else [])
+
+
+def test_update_sends_no_request_to_a_host_after_its_bot_check_and_names_it(
+    home, shelf, capsys
+):
+    shelf.failures[AMBER] = BotCheckError(AMBER, "bot check")
+
+    assert on_shelf(home, shelf, "--update") == 1
+
+    assert shelf.requests == [AMBER, CINDER]
+    assert update_lines(capsys) == (
+        [CHECKING, CINDER_SAME],
+        [
+            (
+                "Amber Gate: north.test returned a bot check."
+                " This tool does not go around bot checks. Try again later."
+            ),
+            (
+                "Brass Tide: not checked."
+                " The tool sends no more requests to north.test in this run."
+            ),
+        ],
+    )
+
+
+def test_a_stop_before_the_first_line_of_a_novel_is_its_first_line(home, books, capsys):
+    shelf = Shelf()
+    shelf.paged.add(AMBER)
+    for url in (AMBER, BRASS):
+        on_shelf(home, shelf, url, "-o", str(books))
+    shelf.counts[AMBER] = 7
+    shelf.failures[f"{AMBER}?page=2"] = FetchError(f"{AMBER}?page=2", "HTTP 503")
+    capsys.readouterr()
+
+    assert on_shelf(home, shelf, "--update") == 1
+
+    assert update_lines(capsys) == (
+        [
+            "Checking 2 novels in your library...",
+            "Saved ~/Books/Amber Gate.epub (3 of 3 chapters, SIZE)",
+            BRASS_SAME,
+        ],
+        [
+            (
+                "Amber Gate: The request for https://north.test/amber-gate?page=2"
+                " failed: HTTP 503."
+            )
+        ],
+    )
+
+
+def test_a_stop_after_the_first_line_gives_the_lines_of_a_run_with_a_name(
+    home, shelf, capsys
+):
+    shelf.counts[AMBER] = 5
+    shelf.failures[f"{AMBER}/5"] = FetchError(
+        f"{AMBER}/5", "HTTP 503 (after 4 attempts)"
+    )
+
+    assert on_shelf(home, shelf, "--update") == 1
+
+    assert shelf.requests[-2:] == [BRASS, CINDER]
+    assert update_lines(capsys) == (
+        [
+            CHECKING,
+            "Amber Gate: 2 new chapters (4-5).",
+            "Chapters BAR 4/5 T T Gear 4",
+            "Saved ~/Books/Amber Gate.epub (4 of 5 chapters, SIZE)",
+            BRASS_SAME,
+            CINDER_SAME,
+        ],
+        [
+            (
+                "Chapter 5 stopped the run. The request for https://north.test/amber-gate/5"
+                " failed: HTTP 503 (after 4 attempts)."
+            ),
+            "To get the other 1 chapter, type the same command again.",
+        ],
+    )
+
+
+def test_ctrl_c_in_a_chapter_ends_the_update_with_130(home, shelf, capsys):
+    shelf.counts[AMBER] = 5
+    shelf.failures[f"{AMBER}/5"] = KeyboardInterrupt()
+
+    assert on_shelf(home, shelf, "--update") == 130
+
+    assert shelf.requests == [AMBER, f"{AMBER}/4", f"{AMBER}/5"]
+    assert update_lines(capsys) == (
+        [
+            CHECKING,
+            "Amber Gate: 2 new chapters (4-5).",
+            "Chapters BAR 4/5 T T Gear 4",
+            "Saved ~/Books/Amber Gate.epub (4 of 5 chapters, SIZE)",
+        ],
+        [
+            "Stopped. 4 of 5 chapters are stored on this computer.",
+            "To get the other 1 chapter, type the same command again.",
+        ],
+    )
+
+
+def test_ctrl_c_before_the_first_line_of_a_novel_gives_stopped_and_130(
+    home, shelf, capsys
+):
+    shelf.failures[BRASS] = KeyboardInterrupt()
+
+    assert on_shelf(home, shelf, "--update") == 130
+
+    assert shelf.requests == [AMBER, BRASS]
+    assert update_lines(capsys) == ([CHECKING, AMBER_SAME], ["Stopped."])
+
+
+def test_update_says_no_new_chapters_before_the_saved_line_of_a_book_it_wrote(
+    home, books, shelf, capsys
+):
+    (books / "Amber Gate.epub").unlink()
+
+    assert on_shelf(home, shelf, "--update") == 0
+
+    assert update_lines(capsys) == (
+        [
+            CHECKING,
+            "Amber Gate: no new chapters.",
+            "Saved ~/Books/Amber Gate.epub (3 of 3 chapters, SIZE)",
+            BRASS_SAME,
+            CINDER_SAME,
+        ],
+        [],
+    )
+
+
+def test_update_asks_no_question_in_a_terminal(
+    home, books, shelf, capsys, type_answers
+):
+    (books / "Brass Tide.epub").write_bytes(b"a file of the owner")
+    type_answers("y")
+
+    assert on_shelf(home, shelf, "--update") == 1
+
+    assert sys.stdin.read() == "y\n"
+    assert (books / "Brass Tide.epub").read_bytes() == b"a file of the owner"
+    assert "[y/N]" not in capsys.readouterr().out
+
+
+def test_a_warning_before_the_first_line_of_a_novel_comes_after_it(
+    home, shelf, serve, monkeypatch
+):
+    terminal = one_terminal(monkeypatch, 200)
+    server = serve(Reply(status=404))
+    shelf.covers[AMBER] = f"{server.url}/covers/amber.png"
+
+    assert on_shelf(home, shelf, "--update", "--delay", "0") == 0
+
+    assert final_screen(terminal.getvalue()).splitlines() == [
+        CHECKING,
+        AMBER_SAME,
+        (
+            "Warning: the book will have no cover. The page"
+            f" {server.url}/covers/amber.png does not exist."
+        ),
+        BRASS_SAME,
+        CINDER_SAME,
+    ]
+
+
+def test_update_shows_a_status_line_for_the_novel_that_it_examines(
+    home, shelf, monkeypatch
+):
+    terminal = one_terminal(monkeypatch, 200)
+    shelf.on_novel[BRASS] = lambda: wait_until_shown(terminal, "Checking Brass Tide")
+
+    assert on_shelf(home, shelf, "--update") == 0
+
+    assert "Checking Brass Tide" not in final_screen(terminal.getvalue())
+
+
+def test_update_with_an_empty_library_returns_0(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr("lightnovel_get.cli.Fetcher", no_sources)
+
+    code = main(["--update"], make_sources=no_sources, home=tmp_path / "library")
+
+    assert code == 0
+    assert capsys.readouterr() == (
+        "Your library is empty. To download a novel, type: lightnovel-get NAME\n",
+        "",
+    )
+
+
+def test_update_on_the_local_site_gets_the_new_chapters_of_two_novels(tmp_path, capsys):
+    home, books = tmp_path / "library", tmp_path / "user" / "Books"
+    first = fixture_site.build(["--chapters", "3"]).start()
+    port = first.url.rsplit(":", 1)[1]
+    try:
+        for slug in ("the-lantern-archivist", "dust-and-brass"):
+            assert (
+                main(
+                    [f"{first.url}/{slug}.html", "-o", str(books), "--delay", "0"],
+                    make_sources=lambda fetcher: (
+                        NovelfullSource(fetcher, base_url=first.url),
+                    ),
+                    home=home,
+                )
+                == 0
+            )
+    finally:
+        first.close()
+    capsys.readouterr()
+    server = fixture_site.build(["--chapters", "5", "--port", port]).start()
+    try:
+        code = main(
+            ["--update", "--delay", "0"],
+            make_sources=lambda fetcher: (
+                NovelfullSource(fetcher, base_url=server.url),
+            ),
+            home=home,
+        )
+    finally:
+        server.close()
+
+    assert code == 0
+    output = capsys.readouterr()
+    assert masked(output.out).splitlines() == [
+        "Checking 2 novels in your library...",
+        "The Lantern Archivist: 2 new chapters (4-5).",
+        "Chapters BAR 5/5 T T Chapter 5: Shelf 5 of the Archive",
+        "Saved ~/Books/The Lantern Archivist.epub (5 of 5 chapters, SIZE)",
+        "Dust and Brass: no new chapters. The book did not change.",
+    ]
+    assert output.err == ""
+    assert server.paths == [
+        "/robots.txt",
+        "/the-lantern-archivist.html",
+        "/the-lantern-archivist/chapter-4.html",
+        "/the-lantern-archivist/chapter-5.html",
+        "/dust-and-brass.html",
+    ]
+
+
+def shelve(
+    home: Path,
+    title: str,
+    url: str,
+    source: str,
+    states: tuple[State, ...] = (),
+    book: Path | None = None,
+    total: int | None = None,
+) -> None:
+    store = Store.open(home)
+    try:
+        record = store.save_novel(
+            a_novel(title=title, url=url, source=source), total or len(states), NOW
+        )
+        refs = {
+            n: ChapterRef(
+                f"{url}#{n}",
+                f"{url}/{n}",
+                f"Gear {n}",
+                Access.LOCKED if state is State.LOCKED else Access.FREE,
+            )
+            for n, state in enumerate(states, 1)
+        }
+        store.sync_toc(record.id, refs, complete=True)
+        for n, state in enumerate(states, 1):
+            if state is State.DONE:
+                store.save_body(record.id, refs[n].key, "<p>x</p>", NOW)
+            elif state is State.FAILED:
+                store.save_failure(record.id, refs[n].key, "no text")
+        if book is not None:
+            store.set_book(record.id, book, ChapterSelection.parse("all"))
+    finally:
+        store.close()
+
+
+DONE, FAILED, LOCKED, PENDING = State.DONE, State.FAILED, State.LOCKED, State.PENDING
+
+
+@pytest.fixture
+def shelved(home, books, tmp_path) -> Path:
+    shelve(home, "Amber Gate", AMBER, "fake", (DONE,) * 3, books / "Amber Gate.epub")
+    shelve(
+        home,
+        "The Lantern Archivist",
+        CINDER,
+        "other",
+        (DONE, DONE, FAILED, LOCKED, LOCKED, PENDING),
+    )
+    shelve(
+        home,
+        "Cinder Row",
+        "https://south.test/cinder-row-2",
+        "fake",
+        total=40,
+        book=tmp_path / "elsewhere" / "Cinder Row.epub",
+    )
+    return tmp_path / "elsewhere" / "Cinder Row.epub"
+
+
+def test_library_prints_the_table_and_sends_no_request(
+    home, shelved, capsys, monkeypatch
+):
+    monkeypatch.setattr("lightnovel_get.cli.Fetcher", no_sources)
+
+    code = main(["--list"], make_sources=no_sources, home=home)
+
+    assert code == 0
+    assert capsys.readouterr() == (
+        (
+            "  #  Title                   Source   Stored   Locked  Book\n"
+            "  1  Amber Gate              fake     3/3      0       ~/Books/Amber Gate.epub\n"
+            "  2  The Lantern Archivist   other    2/6      2       -\n"
+            f"  3  Cinder Row              fake     0/40     0       {shelved}\n"
+        ),
+        "",
+    )
+
+
+def test_the_table_cuts_nothing_in_a_narrow_terminal(home, monkeypatch):
+    terminal = one_terminal(monkeypatch, 30)
+    title = "The Archivist of the Long Lantern Hall at the End of the Road"
+    shelve(home, title, AMBER, "fake", (DONE,))
+
+    assert main(["--list"], make_sources=no_sources, home=home) == 0
+
+    assert terminal.getvalue() == (
+        "  #  Title" + " " * (len(title) - 2) + "Source   Stored   Locked  Book\n"
+        f"  1  {title}   fake     1/1      0       -\n"
+    )
+
+
+def test_each_value_of_the_table_is_printable_and_measured_by_its_cells(home, capsys):
+    shelve(home, "Amber" + ESC + "[2KGate", AMBER, "fake" + BEL, (DONE,))
+    shelve(home, "灯の書", BRASS, "fake", (DONE,) * 10)
+
+    assert main(["--list"], make_sources=no_sources, home=home) == 0
+
+    assert capsys.readouterr().out == (
+        "  #  Title           Source   Stored   Locked  Book\n"
+        f"  1  Amber{REPLACEMENT}[2KGate   fake{REPLACEMENT}    1/1      0       -\n"
+        "  2  灯の書          fake     10/10    0       -\n"
+    )
+
+
+def test_list_with_an_empty_library_returns_0(tmp_path, capsys):
+    code = main(["--list"], make_sources=no_sources, home=tmp_path / "library")
+
+    assert code == 0
+    assert capsys.readouterr() == (
+        "Your library is empty. To download a novel, type: lightnovel-get NAME\n",
+        "",
+    )
+
+
+def forget_in_a_terminal(home: Path, monkeypatch, *argv: str, answers=("y",)) -> int:
+    monkeypatch.setattr("lightnovel_get.cli.Fetcher", no_sources)
+    monkeypatch.setattr("sys.stdin", Terminal("".join(a + "\n" for a in answers)))
+    return main(["--forget", *argv], make_sources=no_sources, home=home)
+
+
+def library_of(home: Path) -> list[str]:
+    store = Store.open(home)
+    try:
+        return [record.novel.title for record in store.novels()]
+    finally:
+        store.close()
+
+
+def test_forget_asks_in_a_terminal_and_keeps_the_book_file(
+    home, books, shelved, capsys, monkeypatch
+):
+    books.mkdir(parents=True)
+    book = books / "Amber Gate.epub"
+    book.write_bytes(b"the book of the owner")
+
+    code = forget_in_a_terminal(home, monkeypatch, "the", "amber", "gate!")
+
+    assert code == 0
+    assert capsys.readouterr() == (
+        (
+            'Remove "Amber Gate" and its 3 stored chapters from the library?\n'
+            "The book ~/Books/Amber Gate.epub stays. [y/N]: "
+            'Removed "Amber Gate" from the library.\n'
+        ),
+        "",
+    )
+    assert book.read_bytes() == b"the book of the owner"
+    assert library_of(home) == ["The Lantern Archivist", "Cinder Row"]
+
+
+def test_forget_with_no_match_prints_the_list_hint_and_returns_2(
+    home, shelved, capsys, monkeypatch
+):
+    code = forget_in_a_terminal(home, monkeypatch, "me", "not")
+
+    assert code == 2
+    assert capsys.readouterr() == (
+        "",
+        (
+            'No novel "me not" is in your library. To see the novels of your library,'
+            " type: lightnovel-get --list\n"
+        ),
+    )
+    assert library_of(home) == ["Amber Gate", "The Lantern Archivist", "Cinder Row"]
+
+
+def test_forget_by_the_number_of_the_library_table(home, shelved, capsys, monkeypatch):
+    code = forget_in_a_terminal(home, monkeypatch, "2")
+
+    assert code == 0
+    assert capsys.readouterr().out == (
+        'Remove "The Lantern Archivist" and its 2 stored chapters from the library?'
+        ' [y/N]: Removed "The Lantern Archivist" from the library.\n'
+    )
+    assert library_of(home) == ["Amber Gate", "Cinder Row"]
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("1", ["1", "Amber Gate", "0", "9"]),
+        ("2", ["2", "Amber Gate", "0", "9"]),
+        ("0", ["2", "1", "Amber Gate", "9"]),
+        ("9", ["2", "1", "Amber Gate", "0"]),
+    ],
+)
+def test_a_number_in_the_table_is_a_row_and_each_other_text_is_a_title(
+    home, capsys, monkeypatch, text, left
+):
+    for n, title in enumerate(["2", "1", "Amber Gate", "0", "9"]):
+        shelve(home, title, f"https://north.test/{n}", "fake")
+
+    code = forget_in_a_terminal(home, monkeypatch, text)
+
+    assert code == 0
+    assert library_of(home) == left
+
+
+@pytest.mark.parametrize("text", ["brassy", "!!!", "the", "amber"])
+def test_a_remembered_text_or_a_part_of_a_title_matches_no_novel(
+    home, shelved, capsys, monkeypatch, text
+):
+    store = Store.open(home)
+    store.remember(store.novels()[0].id, "brassy")
+    store.close()
+
+    assert forget_in_a_terminal(home, monkeypatch, text) == 2
+
+    assert capsys.readouterr().err == (
+        f'No novel "{text}" is in your library. To see the novels of your library,'
+        " type: lightnovel-get --list\n"
+    )
+    assert len(library_of(home)) == 3
+
+
+def test_two_novels_with_the_title_need_the_number(home, capsys, monkeypatch):
+    shelve(home, "Amber Gate", AMBER, "fake")
+    shelve(home, "Amber Gate", CINDER, "other")
+
+    assert forget_in_a_terminal(home, monkeypatch, "amber", "gate") == 2
+
+    assert capsys.readouterr() == (
+        "",
+        (
+            "2 novels in your library have this title."
+            " Give the number of the novel from: lightnovel-get --list\n"
+        ),
+    )
+    assert library_of(home) == ["Amber Gate", "Amber Gate"]
+
+
+@pytest.mark.parametrize(
+    ("states", "book", "question"),
+    [
+        (
+            (DONE,),
+            "a file",
+            (
+                'Remove "Amber Gate" and its 1 stored chapter from the library?\n'
+                "The book ~/Books/Amber Gate.epub stays. [y/N]: "
+            ),
+        ),
+        (
+            (PENDING, LOCKED),
+            "a file",
+            (
+                'Remove "Amber Gate" from the library?\n'
+                "The book ~/Books/Amber Gate.epub stays. [y/N]: "
+            ),
+        ),
+        (
+            (DONE, DONE),
+            "no file",
+            'Remove "Amber Gate" and its 2 stored chapters from the library? [y/N]: ',
+        ),
+        (
+            (DONE, DONE),
+            "no book",
+            'Remove "Amber Gate" and its 2 stored chapters from the library? [y/N]: ',
+        ),
+    ],
+)
+def test_the_question_of_forget(
+    home, books, capsys, monkeypatch, states, book, question
+):
+    path = books / "Amber Gate.epub"
+    shelve(
+        home, "Amber Gate", AMBER, "fake", states, None if book == "no book" else path
+    )
+    if book == "a file":
+        books.mkdir(parents=True)
+        path.write_bytes(b"x")
+
+    assert forget_in_a_terminal(home, monkeypatch, "1", answers=("n",)) == 1
+
+    assert capsys.readouterr() == (f"{question}Nothing was removed.\n", "")
+    assert library_of(home) == ["Amber Gate"]
+
+
+@pytest.mark.parametrize(
+    ("answers", "code", "left"),
+    [
+        (["y"], 0, []),
+        (["yes"], 0, []),
+        (["Y"], 0, []),
+        ([" YES "], 0, []),
+        (["n"], 1, ["Amber Gate"]),
+        (["no"], 1, ["Amber Gate"]),
+        ([""], 1, ["Amber Gate"]),
+        (["maybe", "y"], 0, []),
+        (["yy", "nope", ""], 1, ["Amber Gate"]),
+    ],
+)
+def test_each_answer_to_the_question_of_forget(
+    home, capsys, monkeypatch, answers, code, left
+):
+    shelve(home, "Amber Gate", AMBER, "fake", (DONE,))
+
+    assert forget_in_a_terminal(home, monkeypatch, "1", answers=answers) == code
+
+    question = 'Remove "Amber Gate" and its 1 stored chapter from the library? [y/N]: '
+    end = (
+        'Removed "Amber Gate" from the library.\n'
+        if code == 0
+        else "Nothing was removed.\n"
+    )
+    assert capsys.readouterr().out == question * len(answers) + end
+    assert library_of(home) == left
+
+
+@pytest.mark.parametrize(
+    ("end", "code", "text"),
+    [
+        (EOFError(), 1, "The input ended before an answer. Nothing was removed."),
+        (KeyboardInterrupt(), 130, "Stopped. Nothing was removed."),
+    ],
+)
+def test_the_end_of_the_input_at_the_question_of_forget_removes_nothing(
+    home, capsys, monkeypatch, end, code, text
+):
+    shelve(home, "Amber Gate", AMBER, "fake", (DONE,))
+    monkeypatch.setattr("sys.stdin", EndedTerminal(end=end))
+
+    assert main(["--forget", "1"], make_sources=no_sources, home=home) == code
+
+    assert capsys.readouterr().err == f"{text}\n"
+    assert library_of(home) == ["Amber Gate"]
+
+
+def test_forget_with_no_terminal_removes_nothing(home, shelved, capsys, monkeypatch):
+    monkeypatch.setattr("lightnovel_get.cli.Fetcher", no_sources)
+
+    code = main(["--forget", "amber", "gate"], make_sources=no_sources, home=home)
+
+    assert code == 2
+    assert capsys.readouterr() == (
+        "",
+        (
+            "--forget asks a question before it removes a novel."
+            " Type this command in a terminal.\n"
+        ),
+    )
+    assert library_of(home) == ["Amber Gate", "The Lantern Archivist", "Cinder Row"]
