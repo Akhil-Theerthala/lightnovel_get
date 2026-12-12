@@ -47,12 +47,24 @@ from lightnovel_get.model import (
     Listed,
     Novel,
     Paged,
+    SelectionError,
     State,
 )
-from lightnovel_get.run import ChapterStored, ListPage, NovelReady, Warned
+from lightnovel_get.run import (
+    ChapterStored,
+    Checking,
+    CoverBlocked,
+    ListPage,
+    NoBook,
+    NovelChecked,
+    NovelReady,
+    NovelResult,
+    OpenFailed,
+    Warned,
+)
 from lightnovel_get.sources import Hit, ParseError
 from lightnovel_get.sources.novelfull import NovelfullSource
-from lightnovel_get.store import Store, TocDiff
+from lightnovel_get.store import NovelRecord, Store, TocDiff
 
 NOVEL_URL = "https://fake.test/dust-and-brass"
 
@@ -4761,6 +4773,7 @@ def nothing_outside(monkeypatch):
         (["dust", "--forget", "and", "brass"], ForgetCommand("dust and brass")),
         (["--forget", "dust  and", "brass"], ForgetCommand("dust  and brass")),
         (["--forget", "2"], ForgetCommand("2")),
+        (["--forget", " dust "], ForgetCommand(" dust ")),
         (["--forg", "dust"], ForgetCommand("dust")),
         (["--", "--update"], get("--update")),
         (["--forget", "--", "--list"], ForgetCommand("--list")),
@@ -4818,6 +4831,7 @@ def test_parse_command(nothing_outside, argv, command):
         (["--update", "--list", "dust", "-c", "1"], ONE_FLAG),
         (["--update", "dust", "-c", "1"], "--update takes no novel name"),
         (["--list", "--delay", "1", "-c", "1"], "--list does not take -c"),
+        (["--list", "-o", "out", "-c", "1"], "--list does not take -c"),
         (["--update", "--source", "fake", "-o", "out"], "--update does not take -o"),
         (
             ["--forget", "x", "--delay", "1", "--source", "y"],
@@ -5449,14 +5463,14 @@ def test_the_table_cuts_nothing_in_a_narrow_terminal(home, monkeypatch):
 
 def test_each_value_of_the_table_is_printable_and_measured_by_its_cells(home, capsys):
     shelve(home, "Amber" + ESC + "[2KGate", AMBER, "fake" + BEL, (DONE,))
-    shelve(home, "灯の書", BRASS, "fake", (DONE,) * 10)
+    shelve(home, "灯の書の長い物語", BRASS, "fake", (DONE,) * 10)
 
     assert main(["--list"], make_sources=no_sources, home=home) == 0
 
     assert capsys.readouterr().out == (
-        "  #  Title           Source   Stored   Locked  Book\n"
-        f"  1  Amber{REPLACEMENT}[2KGate   fake{REPLACEMENT}    1/1      0       -\n"
-        "  2  灯の書          fake     10/10    0       -\n"
+        "  #  Title              Source   Stored   Locked  Book\n"
+        f"  1  Amber{REPLACEMENT}[2KGate      fake{REPLACEMENT}    1/1      0       -\n"
+        "  2  灯の書の長い物語   fake     10/10    0       -\n"
     )
 
 
@@ -5561,6 +5575,7 @@ def test_a_remembered_text_or_a_part_of_a_title_matches_no_novel(
     store = Store.open(home)
     store.remember(store.novels()[0].id, "brassy")
     store.close()
+    shelve(home, "?!", BRASS, "fake")
 
     assert forget_in_a_terminal(home, monkeypatch, text) == 2
 
@@ -5568,7 +5583,7 @@ def test_a_remembered_text_or_a_part_of_a_title_matches_no_novel(
         f'No novel "{text}" is in your library. To see the novels of your library,'
         " type: lightnovel-get --list\n"
     )
-    assert len(library_of(home)) == 3
+    assert len(library_of(home)) == 4
 
 
 def test_two_novels_with_the_title_need_the_number(home, capsys, monkeypatch):
@@ -5835,3 +5850,161 @@ def test_a_run_names_update_only_after_new_chapters_of_an_open_selection(
 
     output = capsys.readouterr()
     assert "--update" not in output.out + output.err
+
+
+def test_update_counts_a_chapter_that_had_no_text_as_a_new_chapter(home, books, capsys):
+    shelf = Shelf()
+    shelf.failures[f"{AMBER}/2"] = ParseError(f"{AMBER}/2", "no text")
+    on_shelf(home, shelf, AMBER, "-o", str(books))
+    del shelf.failures[f"{AMBER}/2"]
+    shelf.counts[AMBER] = 4
+    shelf.requests.clear()
+    capsys.readouterr()
+
+    assert on_shelf(home, shelf, "--update") == 0
+
+    assert shelf.requests == [AMBER, f"{AMBER}/4", f"{AMBER}/2"]
+    assert update_lines(capsys) == (
+        [
+            "Checking 1 novel in your library...",
+            "Amber Gate: 2 new chapters (2, 4).",
+            "Chapters BAR 4/4 T T Gear 2",
+            "Saved ~/Books/Amber Gate.epub (4 of 4 chapters, SIZE)",
+        ],
+        [],
+    )
+
+
+def test_update_uses_the_book_that_the_library_has_when_the_turn_of_a_novel_comes(
+    home, books, shelf, capsys
+):
+    moved = books / "moved" / "Brass Tide.epub"
+
+    def move_brass() -> None:
+        store = Store.open(home)
+        try:
+            store.set_book(
+                store.novel_at(BRASS).id, moved, ChapterSelection.parse("all")
+            )
+        finally:
+            store.close()
+
+    shelf.on_novel[AMBER] = move_brass
+
+    assert on_shelf(home, shelf, "--update") == 0
+
+    assert update_lines(capsys) == (
+        [
+            CHECKING,
+            AMBER_SAME,
+            "Brass Tide: no new chapters.",
+            "Saved ~/Books/moved/Brass Tide.epub (2 of 2 chapters, SIZE)",
+            CINDER_SAME,
+        ],
+        [],
+    )
+
+
+def test_a_line_of_the_chapter_list_of_a_novel_comes_after_its_first_line(
+    home, shelf, capsys
+):
+    shelf.counts[BRASS] = 1
+
+    assert on_shelf(home, shelf, "--update") == 0
+
+    assert update_lines(capsys) == (
+        [
+            CHECKING,
+            AMBER_SAME,
+            BRASS_SAME,
+            "1 chapter is no longer on the site. The book keeps it.",
+            CINDER_SAME,
+        ],
+        [],
+    )
+
+
+def test_ctrl_c_at_a_list_page_after_a_download_gives_stopped_and_130(
+    home, shelf, capsys
+):
+    shelf.counts[AMBER] = 5
+    shelf.paged.add(BRASS)
+    shelf.counts[BRASS] = 5
+    shelf.failures[f"{BRASS}?page=2"] = KeyboardInterrupt()
+
+    assert on_shelf(home, shelf, "--update") == 130
+
+    assert update_lines(capsys) == (
+        [
+            CHECKING,
+            "Amber Gate: 2 new chapters (4-5).",
+            "Chapters BAR 5/5 T T Gear 5",
+            "Saved ~/Books/Amber Gate.epub (5 of 5 chapters, SIZE)",
+            "Saved ~/Books/Brass Tide.epub (2 of 2 chapters, SIZE)",
+        ],
+        ["Stopped."],
+    )
+
+
+def checked(skip=None, stop=None) -> list[object]:
+    record = NovelRecord(
+        1,
+        a_novel(title="Amber Gate", url="https://north.test/amber gate's"),
+        3,
+        None,
+        None,
+        None,
+        None,
+    )
+    result = NovelResult("Amber Gate", 0, (), (), None, stop, skip=skip)
+    return [Checking("Amber Gate"), NovelChecked(record, result)]
+
+
+@pytest.mark.parametrize(
+    ("events", "out", "err"),
+    [
+        (
+            checked(NoBook()),
+            (
+                "Amber Gate: no book to update. To make one, type: lightnovel-get"
+                " 'https://north.test/amber gate'\"'\"'s'\n"
+            ),
+            "",
+        ),
+        (
+            checked(OpenFailed(CoverBlocked(BotCheckError(AMBER, "bot check")))),
+            "",
+            (
+                "Amber Gate: The cover stopped the run. north.test returned a bot check."
+                " This tool does not go around bot checks. Try again later.\n"
+            ),
+        ),
+        (
+            checked(OpenFailed(SelectionError("The start is after the end."))),
+            "",
+            "Amber Gate: The start is after the end.\n",
+        ),
+        (
+            [
+                *checked()[:1],
+                Waiting(AMBER, 30, "Retry-After"),
+                Warned("Warning: one."),
+                *checked()[1:],
+            ],
+            "Amber Gate: no new chapters.\nnorth.test asks for a wait of 30 seconds.\n",
+            "Warning: one.\n",
+        ),
+    ],
+    ids=["no book", "cover", "selection", "held lines"],
+)
+def test_each_first_line_of_a_novel_in_update(events, out, err):
+    consoles = [io.StringIO(), io.StringIO()]
+    sink = ConsoleSink(
+        *(Console(file=f, color_system=None, width=200) for f in consoles), 1.0
+    )
+
+    for event in events:
+        sink(event)
+    sink.close()
+
+    assert [f.getvalue() for f in consoles] == [out, err]
