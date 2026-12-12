@@ -740,6 +740,7 @@ def test_a_novel_that_a_second_process_forgets_stops_the_run(run, store, tmp_pat
 
     assert isinstance(result.stop, StoreFailed)
     assert str(result.stop.error).startswith("The library has no ")
+    assert result.stop.gone
     assert source.requests == numbers(1, 2, 3)
     assert result.book is None
     assert not run.book.exists()
