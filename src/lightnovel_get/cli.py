@@ -359,6 +359,16 @@ def _get(
     finally:
         sink.finish()
     _report(result, sink, record.novel, path, again, out, err)
+    book = result.book
+    if (
+        selection.is_open
+        and result.stop is None
+        and not result.failed
+        and book is not None
+        and book.changed
+        and sink.stored
+    ):
+        _say(out, f"To get new chapters later, type: {PROG} --update")
     return exit_code([result])
 
 
@@ -632,6 +642,7 @@ class ConsoleSink:
         self._held: list[tuple[Console, str, str | None]] = []
         self._gated = False
         self.ready: NovelReady | None = None
+        self.stored = 0
 
     @contextmanager
     def status(self, text: str) -> Iterator[None]:
@@ -662,6 +673,7 @@ class ConsoleSink:
                 self.ready = event
                 self._ready(event)
             case ChapterStored(title=title, done=done):
+                self.stored += 1
                 self._update(done, title)
             case BookSaved():
                 self.finish()

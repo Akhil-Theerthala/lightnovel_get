@@ -62,6 +62,8 @@ lightnovel-get lantern archivst --source novelfull
 
 To answer questions in the terminal, run the command with no arguments. The tool asks for the novel name or the novel address. A name that has only spaces, `-` and `_` counts as no name. Then the tool asks in a terminal, also again after such an answer, and stops with exit code 2 when the input is not a terminal. The tool shows the title, the author, the status, the genres, the chapter count, and the source of the novel, and a progress bar during the download.
 
+When the selection is all chapters or has no end, such as `100-`, and the run stores one chapter or more, writes the book, and has no stop and no chapter with no text, the last line is `To get new chapters later, type: lightnovel-get --update`.
+
 With no `--chapters`, the tool uses the selection of the book that the library remembers for the novel (see [The library folder](#the-library-folder)). When the library remembers no such book, the tool asks which chapters you want if the input is a terminal and the library has no chapter of the novel. In each other case the selection is all chapters.
 
 ## Options

@@ -1259,9 +1259,10 @@ def test_a_repeated_chapter_key_is_downloaded_one_time(tmp_path, capsys):
     shown = capsys.readouterr()
     assert shown.err == ""
     assert "│ Chapters  4 " in shown.out
-    assert shown.out.splitlines()[-1].startswith(
+    assert shown.out.splitlines()[-2].startswith(
         f"Saved {tmp_path / 'Dust and Brass.epub'} (3 of 3 chapters, "
     )
+    assert shown.out.splitlines()[-1] == LATER
 
 
 ESC, BEL = chr(27), chr(7)
@@ -1500,6 +1501,7 @@ def test_a_typed_address_with_a_character_that_is_not_printable_shows_a_replacem
     )
 
 
+LATER = "To get new chapters later, type: lightnovel-get --update"
 USAGE_LINE = (
     "usage: lightnovel-get [NOVEL ...] [-c SPEC] [-o PATH] [--source NAME]"
     " [--delay SECONDS]\n"
@@ -1681,11 +1683,9 @@ def test_a_saved_line_shows_the_home_folder_as_a_tilde(tmp_path, capsys, monkeyp
 
     run(FakeSource(count=2), NOVEL_URL, "-o", str(tmp_path / "books"))
 
-    assert (
-        capsys.readouterr()
-        .out.splitlines()[-1]
-        .startswith("Saved ~/books/Dust and Brass.epub (2 of 2 chapters, ")
-    )
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2].startswith("Saved ~/books/Dust and Brass.epub (2 of 2 chapters, ")
+    assert lines[-1] == LATER
 
 
 def test_locked_chapters_are_named_with_their_range(tmp_path, capsys):
@@ -1696,10 +1696,13 @@ def test_locked_chapters_are_named_with_their_range(tmp_path, capsys):
 
     assert code == 0
     assert source.chapter_requests == [1, 2, 6]
-    assert capsys.readouterr().out.splitlines()[-1] == (
-        "4 chapters are locked on the site (3-5, 7). This tool does not get locked"
-        " chapters. A later run gets them when the site frees them."
-    )
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        (
+            "4 chapters are locked on the site (3-5, 7). This tool does not get locked"
+            " chapters. A later run gets them when the site frees them."
+        ),
+        LATER,
+    ]
 
 
 def chapter_texts(path: Path) -> list[str]:
@@ -1733,7 +1736,8 @@ def test_inserted_chapters_are_named_and_go_in_their_place(tmp_path, capsys):
     )
     assert "no longer on the site" not in out
     book = tmp_path / "Dust and Brass.epub"
-    assert out.splitlines()[-1].startswith(f"Saved {book} (11 of 11 chapters, ")
+    assert out.splitlines()[-2].startswith(f"Saved {book} (11 of 11 chapters, ")
+    assert out.splitlines()[-1] == LATER
     assert chapter_texts(book) == [
         "1",
         "2",
@@ -1760,7 +1764,8 @@ def test_removed_chapters_are_named_and_keep_their_place(tmp_path, capsys):
     assert "2 chapters are no longer on the site. The book keeps them.\n" in out
     book = tmp_path / "Dust and Brass.epub"
     assert chapter_texts(book) == ["1", "2", "3", "4", "5", "6"]
-    assert out.splitlines()[-1].startswith(f"Saved {book} (6 of 6 chapters, ")
+    assert out.splitlines()[-2].startswith(f"Saved {book} (6 of 6 chapters, ")
+    assert out.splitlines()[-1] == LATER
 
 
 def test_one_removed_chapter_is_named(tmp_path, capsys):
@@ -3099,6 +3104,7 @@ def test_a_locked_chapter_is_named_by_its_position_after_an_insert(tmp_path, cap
         f"Saved {tmp_path / 'Dust and Brass.epub'} (6 of 7 chapters, SIZE)\n"
         "1 chapter is locked on the site (6). This tool does not get locked chapters."
         " A later run gets them when the site frees them.\n"
+        f"{LATER}\n"
     )
 
 
@@ -3120,6 +3126,7 @@ def test_the_time_of_the_first_line_follows_the_delay(
     assert masked(capsys.readouterr().out) == panel(count) + line + (
         f"Chapters BAR {count}/{count} T T Chapter {count}: Gear {count}\n"
         f"Saved {tmp_path / 'Dust and Brass.epub'} ({count} of {count} chapters, SIZE)\n"
+        f"{LATER}\n"
     )
 
 
@@ -3350,6 +3357,7 @@ def test_a_cover_warning_is_on_a_line_of_its_own_and_no_loading_text_stays(
         + "Dust and Brass: 1 chapter to download.\n"
         "Chapters BAR 1/1 T T Chapter 1: Gear 1\n"
         f"Saved {tmp_path / 'Dust and Brass.epub'} (1 of 1 chapter, SIZE)\n"
+        f"{LATER}\n"
     )
 
 
@@ -3522,7 +3530,9 @@ def test_a_kept_file_with_a_note_page_is_replaced_by_a_book_with_each_text(
     assert chapter_texts(book) == ["1", "2", "3", "4"]
     output = capsys.readouterr()
     assert output.err == ""
-    assert masked(output.out).endswith(f"Saved {book} (4 of 4 chapters, SIZE)\n")
+    assert masked(output.out).endswith(
+        f"Saved {book} (4 of 4 chapters, SIZE)\n{LATER}\n"
+    )
 
 
 def test_a_kept_file_is_replaced_by_a_book_with_as_many_chapters_with_text(
@@ -5771,3 +5781,57 @@ def test_update_names_a_novel_that_a_forget_command_removed_before_its_first_lin
         ],
     )
     assert library_of(home) == ["Amber Gate"]
+
+
+def test_a_run_that_stores_chapters_of_an_open_selection_names_update_last(
+    tmp_path, capsys
+):
+    code = run(FakeSource(count=3), NOVEL_URL, "-o", str(tmp_path))
+
+    assert code == 0
+    output = capsys.readouterr()
+    assert output.out.splitlines()[-2:] == [
+        f"Saved {tmp_path}/Dust and Brass.epub (3 of 3 chapters, 4.0 kB)",
+        LATER,
+    ]
+    assert output.err == ""
+
+
+@pytest.mark.parametrize(
+    ("case", "argv", "source"),
+    [
+        ("a closed selection", ["-c", "1-2"], FakeSource(count=3)),
+        (
+            "a stop",
+            [],
+            FakeSource(
+                count=3,
+                failures={3: FetchError(f"{NOVEL_URL}/3", "HTTP 503")},
+            ),
+        ),
+        (
+            "a chapter with no text",
+            [],
+            FakeSource(
+                count=3,
+                failures={3: ParseError(f"{NOVEL_URL}/3", "no text")},
+            ),
+        ),
+        ("no new chapter", ["again"], FakeSource(count=3)),
+        ("a book written with no new chapter", ["moved"], FakeSource(count=3)),
+    ],
+)
+def test_a_run_names_update_only_after_new_chapters_of_an_open_selection(
+    tmp_path, capsys, case, argv, source
+):
+    if argv in (["again"], ["moved"]):
+        run(FakeSource(count=3), NOVEL_URL, "-o", str(tmp_path))
+        if argv == ["moved"]:
+            (tmp_path / "Dust and Brass.epub").unlink()
+        argv = []
+    capsys.readouterr()
+
+    run(source, NOVEL_URL, "-o", str(tmp_path), *argv)
+
+    output = capsys.readouterr()
+    assert "--update" not in output.out + output.err
