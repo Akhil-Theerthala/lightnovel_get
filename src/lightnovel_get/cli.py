@@ -742,8 +742,6 @@ class ConsoleSink:
         text = _stop_text(result, total, novel)
         if isinstance(result.stop, Interrupted) and text is not None:
             return self._err, text, None
-        if isinstance(result.stop, StoreFailed) and result.stop.gone:
-            text = f"not in your library now. {_FORGOTTEN}"
         if text is not None:
             return self._err, f"{result.title}: {text}", "red"
         if result.book is not None and not result.book.changed:

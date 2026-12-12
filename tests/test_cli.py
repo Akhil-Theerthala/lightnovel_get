@@ -5765,7 +5765,7 @@ def test_update_names_a_novel_that_a_forget_command_removed_before_its_first_lin
         ["Checking 2 novels in your library...", AMBER_SAME],
         [
             (
-                "Brass Tide: not in your library now."
+                'Brass Tide: "Brass Tide" is not in your library now.'
                 " A --forget command removed it during this run."
             ),
         ],
