@@ -36,11 +36,12 @@ from lightnovel_get.model import (
     Cover,
     Listed,
     Paged,
+    SelectionError,
     State,
     Toc,
     toc_total,
 )
-from lightnovel_get.sources import ParseError, Source, SourceError
+from lightnovel_get.sources import ParseError, Source, SourceError, source_for
 from lightnovel_get.store import (
     NovelRecord,
     Shifted,
@@ -62,6 +63,7 @@ class NovelReady:
     locked: int
     todo: int
     diff: TocDiff
+    todo_positions: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,8 +108,33 @@ class BookKept:
     new: int
 
 
+@dataclass(frozen=True)
+class UpdateStarted:
+    count: int
+
+
+@dataclass(frozen=True)
+class Checking:
+    title: str
+
+
+@dataclass(frozen=True)
+class NovelChecked:
+    record: NovelRecord
+    result: NovelResult
+
+
 Event = (
-    NovelReady | ListPage | ChapterStored | ChapterFailed | Waiting | Warned | BookSaved
+    NovelReady
+    | ListPage
+    | ChapterStored
+    | ChapterFailed
+    | Waiting
+    | Warned
+    | BookSaved
+    | UpdateStarted
+    | Checking
+    | NovelChecked
 )
 
 
@@ -142,6 +169,34 @@ StopReason = Blocked | Failed | LayoutChanged | Interrupted | StoreFailed
 
 
 @dataclass(frozen=True)
+class NoBook:
+    pass
+
+
+@dataclass(frozen=True)
+class NotOwnFile:
+    path: Path
+
+
+@dataclass(frozen=True)
+class HostStopped:
+    host: str
+
+
+@dataclass(frozen=True)
+class Gone:
+    pass
+
+
+@dataclass(frozen=True)
+class OpenFailed:
+    error: FetchError | SourceError | StoreError | SelectionError | CoverBlocked
+
+
+Skip = NoBook | NotOwnFile | HostStopped | Gone | OpenFailed
+
+
+@dataclass(frozen=True)
 class Context:
     store: Store
     fetcher: Fetcher
@@ -168,6 +223,7 @@ class NovelResult:
     unwritten: OSError | StoreError | None = None
     noted: frozenset[int] = frozenset()
     kept: BookKept | None = None
+    skip: Skip | None = None
 
 
 class CoverBlocked(Exception):
@@ -176,30 +232,48 @@ class CoverBlocked(Exception):
         self.error = error
 
 
-def open_novel(source: Source, url: str, ctx: Context) -> Opened:
+class NovelGone(Exception):
+    pass
+
+
+def open_novel(
+    source: Source,
+    url: str,
+    ctx: Context,
+    *,
+    known: bool = False,
+    stopped: set[str] | None = None,
+) -> Opened:
     novel, toc = source.novel(url)
+    if known and ctx.store.novel_at(novel.url) is None:
+        raise NovelGone(novel.url)
     record = ctx.store.save_novel(novel, toc_total(toc), ctx.now())
     if novel.cover_url and (
         novel.cover_url != record.novel.cover_url or ctx.store.cover(record.id) is None
     ):
-        cover = _cover(novel.cover_url, novel.url, ctx)
+        cover = _cover(novel.cover_url, novel.url, ctx, stopped)
         ctx.store.save_cover(record.id, novel.cover_url, cover)
         record = replace(record, novel=replace(record.novel, cover_url=novel.cover_url))
     return Opened(source, record, toc)
 
 
-def _cover(url: str, novel_url: str, ctx: Context) -> Cover | None:
+def _cover(
+    url: str, novel_url: str, ctx: Context, stopped: set[str] | None
+) -> Cover | None:
+    host = _host(url)
+    if stopped is not None and host in stopped:
+        _no_cover(f"The tool sends no more requests to {host} in this run.", ctx)
+        return None
     try:
         cover = cover_from_bytes(ctx.fetcher.content(url))
     except (BotCheckError, LoginWallError) as error:
-        try:
-            on_novel_origin = same_origin(error.url, novel_url)
-        except FetchError:
-            on_novel_origin = True
-        if on_novel_origin:
+        if _on_origin(error.url, novel_url):
             raise CoverBlocked(error) from error
+        _stop_host(stopped, error)
         reason = explain(error)
     except RobotsError as error:
+        if not _on_origin(error.url, novel_url):
+            _stop_host(stopped, error)
         reason = (
             f"The cover address is {error.url}. "
             f"The robots.txt file of {urlsplit(error.url).hostname} {error.reason}."
@@ -210,8 +284,31 @@ def _cover(url: str, novel_url: str, ctx: Context) -> Cover | None:
         if cover is not None:
             return cover
         reason = f"The file {url} is not a JPEG, PNG, GIF or WebP image."
-    ctx.on_event(Warned(f"Warning: the book will have no cover. {reason}"))
+    _no_cover(reason, ctx)
     return None
+
+
+def _no_cover(reason: str, ctx: Context) -> None:
+    ctx.on_event(Warned(f"Warning: the book will have no cover. {reason}"))
+
+
+def _on_origin(url: str, novel_url: str) -> bool:
+    try:
+        return same_origin(url, novel_url)
+    except FetchError:
+        return True
+
+
+def _stop_host(stopped: set[str] | None, error: FetchError) -> None:
+    if stopped is not None and (host := _host(error.url)):
+        stopped.add(host)
+
+
+def _host(url: str) -> str:
+    try:
+        return urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
 
 
 def download(
@@ -262,15 +359,78 @@ def download(
     )
 
 
+def update_all(ctx: Context) -> list[NovelResult]:
+    records = ctx.store.novels()
+    ctx.on_event(UpdateStarted(len(records)))
+    stopped: set[str] = set()
+    results: list[NovelResult] = []
+    for record in records:
+        ctx.on_event(Checking(record.novel.title))
+        current = ctx.store.novel_at(record.novel.url)
+        if current is None:
+            result = _skipped(record, Gone())
+        else:
+            record = current
+            result = _update(record, stopped, ctx)
+        results.append(result)
+        ctx.on_event(NovelChecked(record, result))
+        if isinstance(result.stop, Interrupted):
+            break
+    return results
+
+
+def _update(record: NovelRecord, stopped: set[str], ctx: Context) -> NovelResult:
+    url, path, selection = record.novel.url, record.book_path, record.book_selection
+    if path is None or selection is None:
+        return _skipped(record, NoBook())
+    if foreign_file(path, book_identifier(url, selection)):
+        return _skipped(record, NotOwnFile(path))
+    if (host := _host(url)) in stopped:
+        return _skipped(record, HostStopped(host))
+    try:
+        source = source_for(url, ctx.sources)
+        opened = open_novel(source, url, ctx, known=True, stopped=stopped)
+        result = download(opened, selection, path, ctx)
+    except NovelGone:
+        return _skipped(record, Gone())
+    except CoverBlocked as blocked:
+        _stop_host(stopped, blocked.error)
+        return _skipped(record, OpenFailed(blocked))
+    except (FetchError, SourceError, StoreError, SelectionError) as error:
+        if isinstance(error, BlockedError | HostBusyError):
+            _stop_host(stopped, error)
+        return _skipped(record, OpenFailed(error))
+    stop = result.stop
+    if isinstance(stop, Blocked | Failed) and isinstance(
+        stop.error, BlockedError | HostBusyError
+    ):
+        _stop_host(stopped, stop.error)
+    return result
+
+
+def _skipped(record: NovelRecord, skip: Skip) -> NovelResult:
+    return NovelResult(record.novel.title, 0, (), (), None, None, skip=skip)
+
+
 def exit_code(results: Sequence[NovelResult]) -> int:
     if any(isinstance(result.stop, Interrupted) for result in results):
         return 130
     if any(
-        result.stop is not None or result.failed or result.unwritten is not None
+        result.stop is not None
+        or result.failed
+        or result.unwritten is not None
+        or isinstance(result.skip, NotOwnFile | HostStopped | OpenFailed)
         for result in results
     ):
         return 1
     return 0
+
+
+def foreign_file(path: Path, identifier: str) -> bool:
+    if not path.exists():
+        return False
+    identity = read_identity(path)
+    return identity is None or identity[0] != identifier
 
 
 def shown(path: Path) -> str:
@@ -388,6 +548,11 @@ def _ready(
         locked=count(State.LOCKED),
         todo=count(State.PENDING, State.FAILED),
         diff=diff,
+        todo_positions=tuple(
+            row.position or 0
+            for row in selected
+            if row.state in (State.PENDING, State.FAILED)
+        ),
     )
 
 

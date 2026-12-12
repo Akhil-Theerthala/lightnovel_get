@@ -28,7 +28,7 @@ from rich.table import Table
 from rich.text import Text
 
 from lightnovel_get import __version__
-from lightnovel_get.epub import book_identifier, book_path, read_identity
+from lightnovel_get.epub import book_identifier, book_path
 from lightnovel_get.fetch import (
     MIN_DELAY,
     Fetcher,
@@ -72,6 +72,7 @@ from lightnovel_get.run import (
     download,
     exit_code,
     explain,
+    foreign_file,
     open_novel,
     shown,
 )
@@ -259,10 +260,7 @@ class _YesNo(Confirm):
 def _examine(
     path: Path, identifier: str, interactive: bool, out: Console, err: Console
 ) -> int | None:
-    if not path.exists():
-        return None
-    identity = read_identity(path)
-    if identity is not None and identity[0] == identifier:
+    if not foreign_file(path, identifier):
         return None
     text = f"{shown(path)} exists and this tool did not write it for this novel."
     if not interactive:
