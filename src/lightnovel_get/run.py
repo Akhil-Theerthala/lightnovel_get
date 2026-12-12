@@ -301,8 +301,8 @@ def _on_origin(url: str, novel_url: str) -> bool:
 
 
 def _stop_host(stopped: set[str] | None, error: FetchError) -> None:
-    if stopped is not None and (host := _host(error.url)):
-        stopped.add(host)
+    if stopped is not None:
+        stopped.add(_host(error.url))
 
 
 def _host(url: str) -> str:
