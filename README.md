@@ -68,11 +68,11 @@ With no `--chapters`, the tool uses the selection of the book that the library r
 
 | Option | Meaning | Default |
 |---|---|---|
-| `NOVEL` | The novel name, or the novel address. A name can be more than one word, with no quotes. | The tool asks. |
-| `-c`, `--chapters SPEC` | The chapters to download. | `all` |
+| `NOVEL` | The novel name, or the novel address. A name can be more than one word, with no quotes. | The tool asks when the input is a terminal. Else it stops with exit code 2. |
+| `-c`, `--chapters SPEC` | The chapters for the book. | The remembered selection, else a question or `all`. See [Download a novel](#download-a-novel). |
 | `-o`, `--output PATH` | A directory, or a file path that ends in `.epub`. | The current directory |
 | `--source NAME` | Search only this site for a novel name. | Each site |
-| `--delay SECONDS` | The least time from the start of one request to a host name to the start of the next request to that host name. For a host name that is not `localhost`, `127.0.0.1` or `::1`, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. The tool rounds a `Crawl-delay` with a fraction up to whole seconds. A `Crawl-delay` of more than 120 seconds stops the download. | `1.0` |
+| `--delay SECONDS` | The least time from the start of one request to a host name to the start of the next request to that host name. For a host name that is not `localhost`, `127.0.0.1` or `::1`, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. The tool rounds a `Crawl-delay` with a fraction up to whole seconds. A `Crawl-delay` of more than 120 seconds stops the run. | `1.0` |
 | `--version` | Print the version. | |
 
 For the default file name, see [The book file](#the-book-file).
