@@ -66,6 +66,18 @@ With no `--chapters`, the tool uses the selection of the book that the library r
 
 ## Options
 
+The command has five forms:
+
+```text
+lightnovel-get [NOVEL ...] [-c SPEC] [-o PATH] [--source NAME] [--delay SECONDS]
+lightnovel-get --update [--delay SECONDS]
+lightnovel-get --list
+lightnovel-get --forget NOVEL ...
+lightnovel-get --version
+```
+
+The words and the options can come in any order. After `--`, each argument is a word of the novel name. A word such as `update` or `list` is a part of a novel name, not a flag.
+
 | Option | Meaning | Default |
 |---|---|---|
 | `NOVEL` | The novel name, or the novel address. A name can be more than one word, with no quotes. | The tool asks when the input is a terminal. Else it stops with exit code 2. |
@@ -73,9 +85,76 @@ With no `--chapters`, the tool uses the selection of the book that the library r
 | `-o`, `--output PATH` | A directory, or a file path that ends in `.epub`. | The current directory |
 | `--source NAME` | Search only this site for a novel name. | Each site |
 | `--delay SECONDS` | The least time from the start of one request to a host name to the start of the next request to that host name. For a host name that is not `localhost`, `127.0.0.1` or `::1`, the tool uses 0.5 seconds or more, and the `Crawl-delay` of its robots.txt file if that is longer. The tool rounds a `Crawl-delay` with a fraction up to whole seconds. A `Crawl-delay` of more than 120 seconds stops the run. | `1.0` |
+| `--update` | Download the new chapters of each novel in the library. | |
+| `--list` | Show the novels in the library. | |
+| `--forget` | Remove a novel from the library, by its title or by its number in the table of `--list`. | |
 | `--version` | Print the version. | |
 
+Give only one of `--update`, `--list` and `--forget`. `--update` takes `--delay` and no other option. `--list` and `--forget` take no option. For each other combination, the tool shows the usage text and stops with exit code 2 before it opens the library.
+
 For the default file name, see [The book file](#the-book-file).
+
+### Update the library
+
+`--update` examines each novel of the library, in the order of the table of `--list`:
+
+```text
+$ lightnovel-get --update
+Checking 2 novels in your library...
+The Lantern Archivist: 6 new chapters (121-126).
+Saved ~/Books/The Lantern Archivist.epub (126 of 126 chapters, 760.2 kB)
+Dust and Brass: no new chapters. The book did not change.
+```
+
+For each novel, `--update` uses the book path and the selection that the library remembers (see [The library folder](#the-library-folder)), and it asks no question. A novel with no remembered book gets one line, and the tool sends no request for it:
+
+```text
+Dust and Brass: no book to update. To make one, type: lightnovel-get https://novels.example/dust-and-brass.html
+```
+
+When the file at the book path is not a book that the tool wrote for that novel, the tool does not change the file. It names the file, and it continues with the next novel.
+
+Apart from a stop by Ctrl-C, the first line of each novel starts with its title. When an error stops a novel before its first line, that line has the title and the error. The tool then continues with the next novel. When a bot check, a login page, a robots.txt rule, or a second run that uses the host name stops a novel, the tool sends no more requests to that host name in this run. A bot check, a login page or a robots.txt rule for a cover on a different host name also stops the requests to that host name. Each later novel on a stopped host name gets one line:
+
+```text
+Dust and Brass: not checked. The tool sends no more requests to novels.example in this run.
+```
+
+Ctrl-C stops the update. The chapters that arrived stay in the library.
+
+### Show the library
+
+`--list` shows a table of the novels in the library. It sends no request.
+
+```text
+$ lightnovel-get --list
+  #  Title                   Source      Stored    Locked  Book
+  1  The Lantern Archivist   novelfull   126/126   0       ~/Books/The Lantern Archivist.epub
+  2  Dust and Brass          novelfull   40/60     3       -
+```
+
+| Column | Meaning |
+|---|---|
+| `#` | The number of the novel for `--forget` |
+| `Title` | The title of the novel |
+| `Source` | The site of the novel |
+| `Stored` | The stored chapters, and the chapters in the chapter list that the library has for the novel. With no chapter list, the second number is the chapter count of the novel page. |
+| `Locked` | The chapters that the site shows as locked |
+| `Book` | The book path that the library remembers, or `-` |
+
+### Remove a novel from the library
+
+`--forget` removes a novel and its stored chapters from the library. Give the title of the novel or its number in the table of `--list`. The tool compares the title after the changes of [Download a novel](#download-a-novel). A text that you typed before for a novel does not find it here. When two novels have the title, give the number.
+
+The tool asks before it removes the novel, and the default is No:
+
+```text
+$ lightnovel-get --forget dust and brass
+Remove "Dust and Brass" and its 40 stored chapters from the library? [y/N]: y
+Removed "Dust and Brass" from the library.
+```
+
+The book file stays. The question needs a terminal: when the input is not a terminal, the tool removes nothing and stops with exit code 2. The library file does not become smaller when you remove a novel.
 
 ## Select chapters
 
@@ -184,13 +263,6 @@ The tool asks for the cover before the chapters. For the cover, these do not sto
 
 A bot check or a login page for the cover from the scheme, host name and port of the novel address stops the run, as for a chapter.
 
-| Exit code | Meaning |
-|---|---|
-| 0 | The run reached its end, and no selected chapter failed. Locked chapters do not change this code. |
-| 1 | The download stopped early, a selected chapter has no text on the site, or the book file was not written. |
-| 2 | An argument is not valid, or the output file needs an answer and the input is not a terminal. |
-| 130 | You pressed Ctrl-C. |
-
 ## The book file
 
 The book path does not change when a download stops. All chapters give `<Title>.epub`. A part gives `<Title> (<chapters>).epub`, such as `The Lantern Archivist (1-50).epub`. The tool makes a long title shorter, so that the file name fits the file system.
@@ -227,13 +299,22 @@ The folder has `library.sqlite3` and a `locks` folder. The library remembers the
 The book is now at ~/Books/new/The Lantern Archivist.epub. The old file ~/Books/The Lantern Archivist.epub stays.
 ```
 
-To remove the library, make sure that no `lightnovel-get` run is active, then remove the folder. On macOS:
+To remove one novel, use [`--forget`](#remove-a-novel-from-the-library). To remove the library, make sure that no `lightnovel-get` run is active, then remove the folder. On macOS:
 
 ```bash
 rm -r ~/Library/Application\ Support/lightnovel-get
 ```
 
 The EPUB files stay. The next run makes an empty library and downloads each chapter again.
+
+## Exit codes
+
+| Exit code | A novel name or address | `--update` | `--list` | `--forget` |
+|---|---|---|---|---|
+| 0 | The run reached its end, and no selected chapter failed. Locked chapters do not change this code. | The run reached its end, and no novel gave code 1. A novel with no remembered book, or a novel that is no longer in the library, does not change this code. | The tool showed the table. | The tool removed the novel. |
+| 1 | The download stopped early, a selected chapter has no text on the site, or the book file was not written. | For one novel or more, the download stopped early, a selected chapter has no text on the site, the book file was not written, the tool did not write the file at the book path, or the tool sent no request because of an earlier stop on its host name. | The library cannot be used. | You answered No, the input ended before an answer, or the library cannot be used. |
+| 2 | An argument is not valid, or the output file needs an answer and the input is not a terminal. | An argument is not valid. | An argument is not valid. | An argument is not valid, no novel or two novels have the text, or the input is not a terminal. |
+| 130 | You pressed Ctrl-C. | You pressed Ctrl-C. | You pressed Ctrl-C. | You pressed Ctrl-C. |
 
 ## Read the EPUB
 
@@ -262,7 +343,7 @@ The tests use invented pages and a server on `127.0.0.1`. They send no request t
 | `src/lightnovel_get/sources/` | One module for each site, and the `Source` and `Searchable` protocols |
 | `src/lightnovel_get/toc.py` | The position of each chapter in a chapter list of pages |
 | `src/lightnovel_get/store.py` | The library: the SQLite file with the novels, the chapters, and the cover |
-| `src/lightnovel_get/run.py` | One run for a novel: the chapter list, the chapter downloads, the stop reasons, and the book write |
+| `src/lightnovel_get/run.py` | One run for a novel: the chapter list, the chapter downloads, the stop reasons, and the book write. Also `update_all`, which runs each novel of the library |
 | `src/lightnovel_get/lookup.py` | `find`, which gives the novel for a typed text: a library novel, an address, a list of search results, or no result. Also the text rule for a novel name, the order of the search results by their title, and the shorter queries that `relaxed_queries` makes from the words of a name |
 | `src/lightnovel_get/epub.py` | The book plan from the stored chapters, the book path, and the EPUB writer |
 | `src/lightnovel_get/cli.py` | The arguments, the questions, the progress bar, and the texts on the screen |
