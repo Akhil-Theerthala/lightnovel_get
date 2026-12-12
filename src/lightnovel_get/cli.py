@@ -475,9 +475,14 @@ def _stop_text(result: NovelResult, total: int | None, novel: Novel) -> str | No
                 f"{count} chapters in a row had no text. The page layout of {host}"
                 " has probably changed, and this version of the tool cannot read it."
             )
+        case StoreFailed(gone=True):
+            return f'"{result.title}" is not in your library now. {_FORGOTTEN}'
         case StoreFailed(error=error):
             return str(error)
     return None
+
+
+_FORGOTTEN = "A --forget command removed it during this run."
 
 
 def _list(store: Store, out: Console) -> int:
@@ -737,6 +742,8 @@ class ConsoleSink:
         text = _stop_text(result, total, novel)
         if isinstance(result.stop, Interrupted) and text is not None:
             return self._err, text, None
+        if isinstance(result.stop, StoreFailed) and result.stop.gone:
+            text = f"not in your library now. {_FORGOTTEN}"
         if text is not None:
             return self._err, f"{result.title}: {text}", "red"
         if result.book is not None and not result.book.changed:

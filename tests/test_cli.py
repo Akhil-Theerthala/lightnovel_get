@@ -2463,7 +2463,9 @@ def test_a_novel_that_a_second_process_forgets_stops_with_the_text(
     assert source.chapter_requests == [1, 2, 3]
     assert epub_files(tmp_path) == []
     assert capsys.readouterr().err == (
-        "The library has no chapter /dust-and-brass/3 of novel 1.\nNothing was saved.\n"
+        '"Dust and Brass" is not in your library now.'
+        " A --forget command removed it during this run.\n"
+        "Nothing was saved.\n"
     )
 
 
@@ -3046,7 +3048,9 @@ def test_a_novel_that_a_second_process_forgets_keeps_the_book_of_an_earlier_run(
     assert epub_files(tmp_path) == [book.name]
     assert book.read_bytes() == before
     assert capsys.readouterr().err == (
-        "The library has no chapter /dust-and-brass/5 of novel 1.\nNothing was saved.\n"
+        '"Dust and Brass" is not in your library now.'
+        " A --forget command removed it during this run.\n"
+        "Nothing was saved.\n"
     )
 
 
@@ -3164,20 +3168,15 @@ def test_a_path_in_the_text_for_a_book_that_was_not_written_shows_a_replacement(
 def test_a_chapter_key_in_the_text_of_the_library_shows_a_replacement(
     tmp_path, screen, home
 ):
-    from lightnovel_get.store import Store
-
-    class ForgettingSource(ListSource):
+    class RemovingSource(ListSource):
         def chapter(self, ref: ChapterRef) -> str:
             if ref.key.endswith(MARK):
-                other = Store.open(home)
-                try:
-                    (record,) = other.novels()
-                    other.forget(record.id)
-                finally:
-                    other.close()
+                with sqlite3.connect(home / "library.sqlite3") as db:
+                    db.execute("DELETE FROM chapter WHERE key = ?", (ref.key,))
+                db.close()
             return super().chapter(ref)
 
-    code = run(ForgettingSource([1, "3" + MARK]), NOVEL_URL, "-o", str(tmp_path))
+    code = run(RemovingSource([1, "3" + MARK]), NOVEL_URL, "-o", str(tmp_path))
 
     shown = screen()
     assert code == 1
@@ -5690,3 +5689,85 @@ def test_forget_with_no_terminal_removes_nothing(home, shelved, capsys, monkeypa
         ),
     )
     assert library_of(home) == ["Amber Gate", "The Lantern Archivist", "Cinder Row"]
+
+
+class Forgetting(Shelf):
+    """A shelf that forgets Brass Tide when it gets one address."""
+
+    def __init__(self, home: Path, address: str) -> None:
+        super().__init__()
+        self.home, self.address = home, address
+
+    def chapter(self, ref: ChapterRef) -> str:
+        if ref.url == self.address:
+            forget_brass(self.home)
+        return super().chapter(ref)
+
+    def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
+        novel, toc = super().novel(url)
+        if not isinstance(toc, Paged) or url != BRASS:
+            return novel, toc
+        read_page = toc.read_page
+
+        def forgetting(page: int) -> tuple[ChapterRef, ...]:
+            refs = read_page(page)
+            if f"{url}?page={page}" == self.address:
+                forget_brass(self.home)
+            return refs
+
+        return novel, Paged(
+            toc.page_size, toc.page_count, toc.first_page, toc.last_page, forgetting
+        )
+
+
+def test_update_names_a_novel_that_a_forget_command_removed_during_its_chapters(
+    home, books, capsys
+):
+    shelf = Forgetting(home, f"{BRASS}/4")
+    for url in (AMBER, BRASS):
+        on_shelf(home, shelf, url, "-o", str(books))
+    shelf.counts[BRASS] = 5
+    capsys.readouterr()
+
+    assert on_shelf(home, shelf, "--update") == 1
+
+    assert update_lines(capsys) == (
+        [
+            "Checking 2 novels in your library...",
+            AMBER_SAME,
+            "Brass Tide: 3 new chapters (3-5).",
+            "Chapters BAR 3/5 T T Gear 3",
+        ],
+        [
+            (
+                '"Brass Tide" is not in your library now.'
+                " A --forget command removed it during this run."
+            ),
+            "Nothing was saved.",
+        ],
+    )
+    assert library_of(home) == ["Amber Gate"]
+
+
+def test_update_names_a_novel_that_a_forget_command_removed_before_its_first_line(
+    home, books, capsys
+):
+    shelf = Forgetting(home, f"{BRASS}?page=2")
+    shelf.paged.add(BRASS)
+    for url in (BRASS, AMBER):
+        on_shelf(home, shelf, url, "-o", str(books))
+    shelf.counts[BRASS] = 5
+    capsys.readouterr()
+
+    assert on_shelf(home, shelf, "--update") == 1
+
+    assert update_lines(capsys) == (
+        ["Checking 2 novels in your library...", AMBER_SAME],
+        [
+            (
+                "Brass Tide: not in your library now."
+                " A --forget command removed it during this run."
+            ),
+        ],
+    )
+    assert library_of(home) == ["Amber Gate"]

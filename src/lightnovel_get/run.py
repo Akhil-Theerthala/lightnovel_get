@@ -163,6 +163,7 @@ class Interrupted:
 @dataclass(frozen=True)
 class StoreFailed:
     error: StoreError
+    gone: bool = False
 
 
 StopReason = Blocked | Failed | LayoutChanged | Interrupted | StoreFailed
@@ -327,7 +328,7 @@ def download(
     except KeyboardInterrupt:
         stop = Interrupted()
     except StoreError as error:
-        stop = StoreFailed(error)
+        stop = StoreFailed(error, _gone(store, opened.record.novel.url))
     except BlockedError as error:
         stop = Blocked(error)
     except (FetchError, ParseError) as error:
@@ -357,6 +358,13 @@ def download(
         noted=frozenset(row.position or 0 for row in failed if row.seq in notes),
         kept=written if isinstance(written, BookKept) else None,
     )
+
+
+def _gone(store: Store, url: str) -> bool:
+    try:
+        return store.novel_at(url) is None
+    except StoreError:
+        return False
 
 
 def update_all(ctx: Context) -> list[NovelResult]:
