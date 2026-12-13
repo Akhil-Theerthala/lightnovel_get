@@ -5864,6 +5864,24 @@ def test_the_question_of_forget_has_no_book_line_for_a_path_that_cannot_be_read(
     assert library_of(home) == []
 
 
+def test_the_question_of_forget_has_no_book_line_for_a_folder_at_the_book_path(
+    home, books, capsys, monkeypatch
+):
+    path = books / "Amber Gate.epub"
+    path.mkdir(parents=True)
+    shelve(home, "Amber Gate", AMBER, "fake", (DONE,), path)
+
+    assert forget_in_a_terminal(home, monkeypatch, "1", answers=("n",)) == 1
+
+    assert capsys.readouterr() == (
+        (
+            'Remove "Amber Gate" and its 1 stored chapter from the library? [y/N]: '
+            "Nothing was removed.\n"
+        ),
+        "",
+    )
+
+
 @pytest.mark.parametrize(
     ("answers", "code", "left"),
     [

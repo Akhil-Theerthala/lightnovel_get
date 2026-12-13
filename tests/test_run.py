@@ -1385,6 +1385,19 @@ def test_a_book_path_that_cannot_be_read_comes_before_a_stopped_host(store, libr
     assert results[2] == skipped("Brass Tide", Unreadable(path, "File name too long"))
 
 
+def test_update_downloads_a_novel_whose_book_path_is_under_a_file(store, library):
+    shelf, books = library
+    shelf.add(NORTH_A, 4)
+    (books / "plain").write_bytes(b"a file")
+    path = books / "plain" / "a.epub"
+    remember(store, NORTH_A, path)
+
+    results, _ = update(store, shelf)
+
+    assert results[1].skip is None
+    assert shelf.requests[1:3] == [NORTH_A, f"{NORTH_A}/4"]
+
+
 def test_update_writes_the_book_at_a_path_that_is_a_link_to_itself(store, library):
     shelf, books = library
     shelf.add(NORTH_A, 4)
