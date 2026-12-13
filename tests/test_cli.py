@@ -3,12 +3,14 @@ from __future__ import annotations
 import fcntl
 import functools
 import io
+import os
 import re
 import shlex
 import sqlite3
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -5155,6 +5157,69 @@ def test_update_sends_no_request_to_a_host_after_its_bot_check_and_names_it(
     )
 
 
+NOT_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root reads each folder")
+UNREADABLE = [
+    pytest.param("a folder with mode 000", marks=NOT_ROOT),
+    "a long file name",
+    "a null character",
+]
+
+
+@contextmanager
+def unreadable_book(books: Path, kind: str) -> Iterator[tuple[Path, str]]:
+    books.mkdir(parents=True, exist_ok=True)
+    if kind == "a long file name":
+        name = f"{'a' * 300}.epub"
+        yield books / name, f"~/Books/{name} cannot be read: File name too long."
+    elif kind == "a null character":
+        yield (
+            books / "Amber\x00Gate.epub",
+            f"~/Books/Amber{chr(0xFFFD)}Gate.epub cannot be read: the path is not valid.",
+        )
+    else:
+        locked = books / "locked"
+        locked.mkdir()
+        (locked / "Amber Gate.epub").write_bytes(b"a book")
+        locked.chmod(0o000)
+        try:
+            yield (
+                locked / "Amber Gate.epub",
+                "~/Books/locked/Amber Gate.epub cannot be read: Permission denied.",
+            )
+        finally:
+            locked.chmod(0o755)
+
+
+def remember_book(home: Path, url: str, path: Path) -> None:
+    store = Store.open(home)
+    try:
+        store.set_book(store.novel_at(url).id, path, ChapterSelection.parse("all"))
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("kind", UNREADABLE)
+def test_update_names_a_book_path_that_cannot_be_read_and_continues(
+    home, books, capsys, kind
+):
+    shelf = Shelf()
+    for url in (AMBER, BRASS):
+        on_shelf(home, shelf, url, "-o", str(books))
+    shelf.requests.clear()
+    capsys.readouterr()
+
+    with unreadable_book(books, kind) as (path, text):
+        remember_book(home, AMBER, path)
+        code = on_shelf(home, shelf, "--update")
+
+    assert code == 1
+    assert shelf.requests == [BRASS]
+    assert update_lines(capsys) == (
+        ["Checking 2 novels in your library...", BRASS_SAME],
+        [f"Amber Gate: {text} The book was not updated."],
+    )
+
+
 def test_a_stop_before_the_first_line_of_a_novel_is_its_first_line(home, books, capsys):
     shelf = Shelf()
     shelf.paged.add(AMBER)
@@ -5693,6 +5758,25 @@ def test_the_question_of_forget(
 
     assert capsys.readouterr() == (f"{question}Nothing was removed.\n", "")
     assert library_of(home) == ["Amber Gate"]
+
+
+@pytest.mark.parametrize("kind", UNREADABLE)
+def test_the_question_of_forget_has_no_book_line_for_a_path_that_cannot_be_read(
+    home, books, capsys, monkeypatch, kind
+):
+    with unreadable_book(books, kind) as (path, _):
+        shelve(home, "Amber Gate", AMBER, "fake", (DONE,), path)
+        code = forget_in_a_terminal(home, monkeypatch, "1")
+
+    assert code == 0
+    assert capsys.readouterr() == (
+        (
+            'Remove "Amber Gate" and its 1 stored chapter from the library? [y/N]: '
+            'Removed "Amber Gate" from the library.\n'
+        ),
+        "",
+    )
+    assert library_of(home) == []
 
 
 @pytest.mark.parametrize(

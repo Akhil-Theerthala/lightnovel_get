@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import errno
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -180,6 +182,12 @@ class NotOwnFile:
 
 
 @dataclass(frozen=True)
+class Unreadable:
+    path: Path
+    reason: str
+
+
+@dataclass(frozen=True)
 class HostStopped:
     host: str
 
@@ -194,7 +202,7 @@ class OpenFailed:
     error: FetchError | SourceError | StoreError | SelectionError | CoverBlocked
 
 
-Skip = NoBook | NotOwnFile | HostStopped | Gone | OpenFailed
+Skip = NoBook | NotOwnFile | Unreadable | HostStopped | Gone | OpenFailed
 
 
 @dataclass(frozen=True)
@@ -391,7 +399,10 @@ def _update(record: NovelRecord, stopped: set[str], ctx: Context) -> NovelResult
     url, path, selection = record.novel.url, record.book_path, record.book_selection
     if path is None or selection is None:
         return _skipped(record, NoBook())
-    if foreign_file(path, book_identifier(url, selection)):
+    found = stat_book(path)
+    if isinstance(found, Unreadable):
+        return _skipped(record, found)
+    if found is not None and foreign_file(path, book_identifier(url, selection)):
         return _skipped(record, NotOwnFile(path))
     if (host := _host(url)) in stopped:
         return _skipped(record, HostStopped(host))
@@ -427,11 +438,22 @@ def exit_code(results: Sequence[NovelResult]) -> int:
         result.stop is not None
         or result.failed
         or result.unwritten is not None
-        or isinstance(result.skip, NotOwnFile | HostStopped | OpenFailed)
+        or isinstance(result.skip, NotOwnFile | Unreadable | HostStopped | OpenFailed)
         for result in results
     ):
         return 1
     return 0
+
+
+def stat_book(path: Path) -> os.stat_result | Unreadable | None:
+    try:
+        return path.stat()
+    except ValueError:
+        return Unreadable(path, "the path is not valid")
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            return None
+        return Unreadable(path, error.strerror or str(error))
 
 
 def foreign_file(path: Path, identifier: str) -> bool:

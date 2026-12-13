@@ -116,6 +116,12 @@ Dust and Brass: no book to update. To make one, type: lightnovel-get https://nov
 
 When the file at the book path is not a book that the tool wrote for that novel, the tool does not change the file. It names the file, and it continues with the next novel.
 
+When the tool cannot examine the book path, for example because of the permissions of a folder, it sends no request for that novel, names the reason, and continues with the next novel:
+
+```text
+Dust and Brass: ~/Books/locked/Dust and Brass.epub cannot be read: Permission denied. The book was not updated.
+```
+
 Apart from a stop by Ctrl-C, the first line of each novel starts with its title. When an error stops a novel before its first line, that line has the title and the error. The tool then continues with the next novel. When a bot check, a login page, a robots.txt rule, or a second run that uses the host name stops a novel, the tool sends no more requests to that host name in this run. A bot check, a login page or a robots.txt rule for a cover on a different host name also stops the requests to that host name. Each later novel on a stopped host name gets one line:
 
 ```text
@@ -314,7 +320,7 @@ The EPUB files stay. The next run makes an empty library and downloads each chap
 | Exit code | A novel name or address | `--update` | `--list` | `--forget` |
 |---|---|---|---|---|
 | 0 | The run reached its end, and no selected chapter failed. Locked chapters do not change this code. | The run reached its end, and no novel gave code 1. A novel with no remembered book, or a novel that is no longer in the library, does not change this code. | The tool showed the table. | The tool removed the novel. |
-| 1 | The download stopped early, a selected chapter has no text on the site, or the book file was not written. | For one novel or more, the download stopped early, a selected chapter has no text on the site, the book file was not written, the tool did not write the file at the book path, or the tool sent no request because of an earlier stop on its host name. | The library cannot be used. | You answered No, the input ended before an answer, or the library cannot be used. |
+| 1 | The download stopped early, a selected chapter has no text on the site, or the book file was not written. | For one novel or more, the download stopped early, a selected chapter has no text on the site, the book file was not written, the tool did not write the file at the book path, the tool could not read the book path, or the tool sent no request because of an earlier stop on its host name. | The library cannot be used. | You answered No, the input ended before an answer, or the library cannot be used. |
 | 2 | An argument is not valid, or the output file needs an answer and the input is not a terminal. | An argument is not valid. | An argument is not valid. | An argument is not valid, no novel or two novels have the text, or the input is not a terminal. |
 | 130 | You pressed Ctrl-C. | You pressed Ctrl-C. | You pressed Ctrl-C. | You pressed Ctrl-C. |
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,6 +54,7 @@ from lightnovel_get.run import (
     NovelResult,
     OpenFailed,
     StoreFailed,
+    Unreadable,
     UpdateStarted,
     Warned,
     download,
@@ -1288,6 +1290,76 @@ def test_update_gives_one_line_for_a_store_error_of_the_novel_page(store, librar
 )
 def test_exit_code_of_each_skip(skip, code):
     assert exit_code([skipped("Amber Gate", skip)]) == code
+
+
+NOT_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root reads each folder")
+UNREADABLE = [
+    pytest.param("a folder with mode 000", marks=NOT_ROOT),
+    "a long file name",
+    "a null character",
+]
+
+
+@contextmanager
+def unreadable(folder: Path, kind: str) -> Iterator[tuple[Path, str]]:
+    if kind == "a long file name":
+        yield folder / f"{'a' * 300}.epub", "File name too long"
+    elif kind == "a null character":
+        yield folder / "a\x00b.epub", "the path is not valid"
+    else:
+        locked = folder / "locked"
+        locked.mkdir()
+        (locked / "a.epub").write_bytes(b"a book")
+        locked.chmod(0o000)
+        try:
+            yield locked / "a.epub", "Permission denied"
+        finally:
+            locked.chmod(0o755)
+
+
+def remember(store: Store, url: str, path: Path) -> None:
+    store.set_book(store.novel_at(url).id, path, ALL)
+
+
+@pytest.mark.parametrize("kind", UNREADABLE)
+def test_update_skips_a_novel_whose_book_path_cannot_be_read(store, library, kind):
+    shelf, books = library
+    shelf.add(NORTH_B, 5)
+
+    with unreadable(books, kind) as (path, reason):
+        remember(store, NORTH_A, path)
+        results, _ = update(store, shelf)
+
+    assert results[1] == skipped("Amber Gate", Unreadable(path, reason))
+    assert shelf.requests == [SOUTH_C, NORTH_B, f"{NORTH_B}/5"]
+    assert results[2].skip is None and results[2].done == 4
+    assert exit_code(results) == 1
+
+
+def test_a_book_path_that_cannot_be_read_comes_before_a_stopped_host(store, library):
+    shelf, books = library
+    shelf.failures[NORTH_A] = BotCheckError(NORTH_A, "bot check")
+    path = books / f"{'b' * 300}.epub"
+    remember(store, NORTH_B, path)
+
+    results, _ = update(store, shelf)
+
+    assert results[2] == skipped("Brass Tide", Unreadable(path, "File name too long"))
+
+
+def test_update_writes_the_book_at_a_path_that_is_a_link_to_itself(store, library):
+    shelf, books = library
+    shelf.add(NORTH_A, 4)
+    path = books / "loop.epub"
+    path.symlink_to(path)
+    remember(store, NORTH_A, path)
+
+    results, _ = update(store, shelf)
+
+    assert results[1].skip is None and results[1].book is not None
+    assert not path.is_symlink()
+    assert len(chapter_files(path)) == 4
+    assert exit_code(results) == 0
 
 
 CHALLENGE = Reply(

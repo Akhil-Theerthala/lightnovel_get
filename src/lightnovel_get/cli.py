@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shlex
+import stat
 import sys
 import unicodedata
 from collections.abc import Callable, Iterator, Sequence
@@ -79,6 +81,7 @@ from lightnovel_get.run import (
     OpenFailed,
     Skip,
     StoreFailed,
+    Unreadable,
     UpdateStarted,
     Warned,
     download,
@@ -87,6 +90,7 @@ from lightnovel_get.run import (
     foreign_file,
     open_novel,
     shown,
+    stat_book,
     update_all,
 )
 from lightnovel_get.sources import (
@@ -588,8 +592,10 @@ def _sure(title: str, stored: int, book: Path | None, out: Console) -> bool:
     chapters = f"chapter{'s' * (stored != 1)}"
     count = f" and its {stored} stored {chapters}" if stored else ""
     lines = [f'Remove "{title}"{count} from the library?']
-    if book is not None and book.is_file():
-        lines.append(f"The book {shown(book)} stays.")
+    if book is not None:
+        found = stat_book(book)
+        if isinstance(found, os.stat_result) and stat.S_ISREG(found.st_mode):
+            lines.append(f"The book {shown(book)} stays.")
     while True:
         for line in lines[:-1]:
             _say(out, line)
@@ -739,6 +745,10 @@ class ConsoleSink:
                 text = (
                     f"{shown(path)} exists and this tool did not write it for this"
                     " novel. The book was not updated."
+                )
+            case Unreadable(path=path, reason=reason):
+                text = (
+                    f"{shown(path)} cannot be read: {reason}. The book was not updated."
                 )
             case HostStopped(host=host):
                 text = f"not checked. The tool sends no more requests to {host} in this run."
