@@ -6194,6 +6194,36 @@ def test_a_line_of_the_chapter_list_of_a_novel_comes_after_its_first_line(
     )
 
 
+class LockedInsert(Shelf):
+    """A shelf whose novel Amber Gate gets a locked chapter before its chapter 2."""
+
+    def novel(self, url: str) -> tuple[Novel, Listed | Paged]:
+        novel, toc = super().novel(url)
+        if url != AMBER or not isinstance(toc, Listed):
+            return novel, toc
+        locked = ChapterRef(f"{url}#new", f"{url}/new", "A Locked Gear", Access.LOCKED)
+        return novel, Listed((toc.refs[0], locked, *toc.refs[1:]))
+
+
+def test_the_line_of_an_added_chapter_comes_after_the_first_line_of_its_novel(
+    home, books, capsys
+):
+    on_shelf(home, Shelf(), AMBER, "-o", str(books))
+    capsys.readouterr()
+
+    on_shelf(home, LockedInsert(), "--update")
+
+    lines, _ = update_lines(capsys)
+    first = [n for n, line in enumerate(lines) if line.startswith("Amber Gate: ")]
+    added = [
+        n
+        for n, line in enumerate(lines)
+        if line.startswith("The site added 1 chapter before chapter ")
+    ]
+    assert len(first) == 1 and len(added) == 1
+    assert first[0] < added[0]
+
+
 def test_ctrl_c_at_a_list_page_after_a_download_gives_stopped_and_130(
     home, shelf, capsys
 ):
