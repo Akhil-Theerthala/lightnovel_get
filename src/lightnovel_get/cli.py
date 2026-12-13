@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import shlex
 import stat
 import sys
@@ -550,7 +549,7 @@ def _forget_novel(
 ) -> int:
     records = store.novels()
     rows = {str(number): record for number, record in enumerate(records, 1)}
-    row = rows.get(text.lstrip("0")) if re.fullmatch("[0-9]+", text) else None
+    row = rows.get(text.lstrip("0"))
     if row is not None:
         matches = [row]
     else:

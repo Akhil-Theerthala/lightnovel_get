@@ -402,7 +402,7 @@ def _update(record: NovelRecord, stopped: set[str], ctx: Context) -> NovelResult
     found = stat_book(path)
     if isinstance(found, Unreadable):
         return _skipped(record, found)
-    if found is not None and foreign_file(path, book_identifier(url, selection)):
+    if foreign_file(path, book_identifier(url, selection)):
         return _skipped(record, NotOwnFile(path))
     if (host := _host(url)) in stopped:
         return _skipped(record, HostStopped(host))
