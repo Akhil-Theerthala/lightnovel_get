@@ -5220,6 +5220,33 @@ def test_update_names_a_book_path_that_cannot_be_read_and_continues(
     )
 
 
+def test_update_stops_the_host_name_of_a_novel_whose_request_went_to_a_second_one(
+    home, shelf, capsys
+):
+    shelf.failures[AMBER] = BotCheckError("https://south.test/check", "bot check")
+
+    assert on_shelf(home, shelf, "--update") == 1
+
+    assert shelf.requests == [AMBER]
+    assert update_lines(capsys) == (
+        [CHECKING],
+        [
+            (
+                "Amber Gate: south.test returned a bot check."
+                " This tool does not go around bot checks. Try again later."
+            ),
+            (
+                "Brass Tide: not checked."
+                " The tool sends no more requests to north.test in this run."
+            ),
+            (
+                "Cinder Row: not checked."
+                " The tool sends no more requests to south.test in this run."
+            ),
+        ],
+    )
+
+
 def test_a_stop_before_the_first_line_of_a_novel_is_its_first_line(home, books, capsys):
     shelf = Shelf()
     shelf.paged.add(AMBER)

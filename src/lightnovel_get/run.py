@@ -413,18 +413,19 @@ def _update(record: NovelRecord, stopped: set[str], ctx: Context) -> NovelResult
     except NovelGone:
         return _skipped(record, Gone())
     except CoverBlocked as blocked:
-        _stop_host(stopped, blocked.error)
+        _stop_novel(stopped, url, blocked.error)
         return _skipped(record, OpenFailed(blocked))
     except (FetchError, SourceError, StoreError, SelectionError) as error:
-        if isinstance(error, BlockedError | HostBusyError):
-            _stop_host(stopped, error)
+        _stop_novel(stopped, url, error)
         return _skipped(record, OpenFailed(error))
-    stop = result.stop
-    if isinstance(stop, Blocked | Failed) and isinstance(
-        stop.error, BlockedError | HostBusyError
-    ):
-        _stop_host(stopped, stop.error)
+    if isinstance(result.stop, Blocked | Failed):
+        _stop_novel(stopped, url, result.stop.error)
     return result
+
+
+def _stop_novel(stopped: set[str], url: str, error: Exception) -> None:
+    if isinstance(error, BlockedError | HostBusyError):
+        stopped.update((_host(url), _host(error.url)))
 
 
 def _skipped(record: NovelRecord, skip: Skip) -> NovelResult:

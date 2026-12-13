@@ -1157,6 +1157,40 @@ def test_update_sends_no_request_to_a_host_after_its_bot_check(
     assert exit_code(results) == 1
 
 
+H1_A = "https://h1.test/amber-gate"
+H1_B = "https://h1.test/brass-tide"
+H9_C = "https://h9.test/cinder-row"
+
+
+@pytest.mark.parametrize("kind", BLOCKED_KINDS)
+@pytest.mark.parametrize("place", ["novel page", "chapter"])
+def test_a_stop_on_a_second_host_name_also_stops_the_host_name_of_the_novel(
+    store, tmp_path, kind, place
+):
+    shelf = Shelf()
+    for url, title in (
+        (H1_A, "Amber Gate"),
+        (H1_B, "Brass Tide"),
+        (H9_C, "Cinder Row"),
+    ):
+        shelf.add(url, 3, title)
+        keep(store, shelf, url, tmp_path / f"{title}.epub")
+    shelf.add(H1_A, 4, "Amber Gate")
+    failing = {"novel page": H1_A, "chapter": f"{H1_A}/4"}[place]
+    shelf.failures[failing] = kind("https://h9.test/check", "refused")
+
+    results, _ = update(store, shelf)
+
+    assert (
+        shelf.requests == {"novel page": [H1_A], "chapter": [H1_A, f"{H1_A}/4"]}[place]
+    )
+    assert results[1:] == [
+        skipped("Brass Tide", HostStopped("h1.test")),
+        skipped("Cinder Row", HostStopped("h9.test")),
+    ]
+    assert exit_code(results) == 1
+
+
 @pytest.mark.parametrize("place", ["novel page", "chapter"])
 def test_update_examines_the_next_novel_of_a_host_after_a_network_failure(
     store, library, place
@@ -1405,6 +1439,25 @@ def test_a_blocked_cover_on_another_host_stops_the_requests_to_that_host(
     assert results[2] == skipped("Dust and Brass", HostStopped("127.0.0.1"))
     assert shelf.requests == [NORTH_A, SOUTH_C]
     assert [result.skip for result in results[:2]] == [None, None]
+
+
+@pytest.mark.parametrize("block", ["bot check", "login page", "robots rule"])
+def test_a_blocked_cover_on_another_host_does_not_stop_the_host_of_its_novel(
+    store, tmp_path, serve, block
+):
+    server = blocking_site(serve, block)
+    shelf = Shelf()
+    shelf.add(NORTH_A, 2)
+    shelf.add(NORTH_B, 2)
+    for url in (NORTH_A, NORTH_B):
+        keep(store, shelf, url, tmp_path / f"{TITLES[url]}.epub")
+    shelf.add(NORTH_A, 2, cover_url=f"{server.url}/covers/amber.png")
+
+    results, _ = update(store, shelf, Fetcher(delay=0))
+
+    assert [result.skip for result in results] == [None, None]
+    assert shelf.requests == [NORTH_A, NORTH_B]
+    assert exit_code(results) == 0
 
 
 def three_on_one_server(store, tmp_path, server) -> tuple[Shelf, list[str]]:
