@@ -92,7 +92,7 @@ The words and the options can come in any order. After `--`, each argument is a 
 | `--forget` | Remove a novel from the library, by its title or by its number in the table of `--list`. | |
 | `--version` | Print the version. | |
 
-Give only one of `--update`, `--list` and `--forget`. `--update` takes `--delay` and no other option. `--list` and `--forget` take no option. For each other combination, the tool shows the usage text and stops with exit code 2 before it opens the library.
+Give only one of `--update`, `--list` and `--forget`. Apart from `--help` and `--version`, `--update` takes `--delay` and no other option, and `--list` and `--forget` take no option. For each other combination that has no `--help` and no `--version`, the tool shows the usage text and stops with exit code 2 before it opens the library.
 
 For the default file name, see [The book file](#the-book-file).
 
@@ -150,9 +150,15 @@ $ lightnovel-get --list
 | `Locked` | The chapters that the site shows as locked |
 | `Book` | The book path that the library remembers, or `-` |
 
+When the library is empty, `--list` and `--update` print this sentence in place of the table or the update, and stop with exit code 0:
+
+```text
+Your library is empty. To download a novel, type: lightnovel-get NAME
+```
+
 ### Remove a novel from the library
 
-`--forget` removes a novel and its stored chapters from the library. Give the title of the novel or its number in the table of `--list`. The tool compares the title after the changes of [Download a novel](#download-a-novel). A text that you typed before for a novel does not find it here. When two novels have the title, give the number.
+`--forget` removes a novel and its stored chapters from the library. Give the title of the novel or its number in the table of `--list`. The tool compares the title after the changes of [Download a novel](#download-a-novel). A text that you typed before for a novel does not find it here. When more than one novel has the title, give the number.
 
 The tool asks before it removes the novel, and the default is No:
 
@@ -319,9 +325,9 @@ The EPUB files stay. The next run makes an empty library and downloads each chap
 
 | Exit code | A novel name or address | `--update` | `--list` | `--forget` |
 |---|---|---|---|---|
-| 0 | The run reached its end, and no selected chapter failed. Locked chapters do not change this code. | The run reached its end, and no novel gave code 1. A novel with no remembered book, or a novel that is no longer in the library, does not change this code. | The tool showed the table. | The tool removed the novel. |
+| 0 | The run reached its end, and no selected chapter failed. Locked chapters do not change this code. | The run reached its end, and no novel gave code 1. A novel with no remembered book, or a novel that a `--forget` command removed before its turn in the run, does not change this code. | The tool showed the table, or the sentence for an empty library. | The tool removed the novel. |
 | 1 | The download stopped early, a selected chapter has no text on the site, or the book file was not written. | For one novel or more, the download stopped early, a selected chapter has no text on the site, the book file was not written, the tool did not write the file at the book path, the tool could not read the book path, or the tool sent no request because of an earlier stop on its host name. | The library cannot be used. | You answered No, the input ended before an answer, or the library cannot be used. |
-| 2 | An argument is not valid, or the output file needs an answer and the input is not a terminal. | An argument is not valid. | An argument is not valid. | An argument is not valid, no novel or two novels have the text, or the input is not a terminal. |
+| 2 | An argument is not valid, or the output file needs an answer and the input is not a terminal. | An argument is not valid. | An argument is not valid. | An argument is not valid, no novel has the text, more than one novel has it, or the input is not a terminal. |
 | 130 | You pressed Ctrl-C. | You pressed Ctrl-C. | You pressed Ctrl-C. | You pressed Ctrl-C. |
 
 ## Read the EPUB
@@ -351,7 +357,7 @@ The tests use invented pages and a server on `127.0.0.1`. They send no request t
 | `src/lightnovel_get/sources/` | One module for each site, and the `Source` and `Searchable` protocols |
 | `src/lightnovel_get/toc.py` | The position of each chapter in a chapter list of pages |
 | `src/lightnovel_get/store.py` | The library: the SQLite file with the novels, the chapters, and the cover |
-| `src/lightnovel_get/run.py` | One run for a novel: the chapter list, the chapter downloads, the stop reasons, and the book write. Also `update_all`, which runs each novel of the library |
+| `src/lightnovel_get/run.py` | One run for a novel: the chapter list, the chapter downloads, the stop reasons, and the book write. Also `update_all`, which examines each novel of the library |
 | `src/lightnovel_get/lookup.py` | `find`, which gives the novel for a typed text: a library novel, an address, a list of search results, or no result. Also the text rule for a novel name, the order of the search results by their title, and the shorter queries that `relaxed_queries` makes from the words of a name |
 | `src/lightnovel_get/epub.py` | The book plan from the stored chapters, the book path, and the EPUB writer |
 | `src/lightnovel_get/cli.py` | The arguments, the questions, the progress bar, and the texts on the screen |
