@@ -515,7 +515,7 @@ def _list(store: Store, out: Console) -> int:
                 str(number),
                 record.novel.title,
                 record.novel.source,
-                f"{done}/{len(chapters) or record.total}",
+                f"{done}/{max(len(chapters), record.total)}",
                 str(locked),
                 book,
             )

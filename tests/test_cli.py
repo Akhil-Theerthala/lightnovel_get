@@ -5575,6 +5575,38 @@ def test_list_with_an_empty_library_returns_0(tmp_path, capsys):
     )
 
 
+@pytest.mark.parametrize(
+    ("states", "total", "table"),
+    [
+        (
+            (DONE,) * 10 + (PENDING,) * 60,
+            120,
+            (
+                "  #  Title        Source   Stored   Locked  Book\n"
+                "  1  Amber Gate   fake     10/120   0       -\n"
+            ),
+        ),
+        (
+            (DONE,) * 120,
+            118,
+            (
+                "  #  Title        Source   Stored    Locked  Book\n"
+                "  1  Amber Gate   fake     120/120   0       -\n"
+            ),
+        ),
+    ],
+    ids=["fewer chapter rows than the count", "more chapter rows than the count"],
+)
+def test_the_second_number_of_stored_is_the_larger_chapter_count(
+    home, capsys, states, total, table
+):
+    shelve(home, "Amber Gate", AMBER, "fake", states, total=total)
+
+    assert main(["--list"], make_sources=no_sources, home=home) == 0
+
+    assert capsys.readouterr() == (table, "")
+
+
 def forget_in_a_terminal(home: Path, monkeypatch, *argv: str, answers=("y",)) -> int:
     monkeypatch.setattr("lightnovel_get.cli.Fetcher", no_sources)
     monkeypatch.setattr("sys.stdin", Terminal("".join(a + "\n" for a in answers)))

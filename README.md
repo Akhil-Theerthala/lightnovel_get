@@ -146,7 +146,7 @@ $ lightnovel-get --list
 | `#` | The number of the novel for `--forget` |
 | `Title` | The title of the novel |
 | `Source` | The site of the novel |
-| `Stored` | The stored chapters, and the chapters in the chapter list that the library has for the novel. With no chapter list, the second number is the chapter count of the novel page. |
+| `Stored` | The chapters with stored text, then the chapter count of the novel. The count is the one that the tool last read from the site, or the count of the chapters in the library when that is larger. |
 | `Locked` | The chapters that the site shows as locked |
 | `Book` | The book path that the library remembers, or `-` |
 
