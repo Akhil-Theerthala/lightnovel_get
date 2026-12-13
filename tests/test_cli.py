@@ -5601,6 +5601,52 @@ def test_two_novels_with_the_title_need_the_number(home, capsys, monkeypatch):
     assert library_of(home) == ["Amber Gate", "Amber Gate"]
 
 
+def two_shelved(home: Path) -> None:
+    shelve(home, "Amber Gate", AMBER, "fake", (DONE,))
+    shelve(home, "Brass Tide", BRASS, "fake")
+
+
+@pytest.mark.parametrize(
+    "text", ["01", "0" * 5000 + "1"], ids=["01", "5000 zeros and 1"]
+)
+def test_zeros_before_a_number_of_the_table_do_not_change_its_row(
+    home, capsys, monkeypatch, text
+):
+    two_shelved(home)
+
+    assert forget_in_a_terminal(home, monkeypatch, text, answers=("n",)) == 1
+
+    assert capsys.readouterr() == (
+        (
+            'Remove "Amber Gate" and its 1 stored chapter from the library? [y/N]: '
+            "Nothing was removed.\n"
+        ),
+        "",
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["9" * 5000, "２", "+1", "1.0", "0", "00"],
+    ids=["5000 nines", "full-width 2", "+1", "1.0", "0", "00"],
+)
+def test_a_text_that_is_not_a_number_of_the_table_is_a_title(
+    home, capsys, monkeypatch, text
+):
+    two_shelved(home)
+
+    assert forget_in_a_terminal(home, monkeypatch, text) == 2
+
+    assert capsys.readouterr() == (
+        "",
+        (
+            f'No novel "{text}" is in your library. To see the novels of your library,'
+            " type: lightnovel-get --list\n"
+        ),
+    )
+    assert library_of(home) == ["Amber Gate", "Brass Tide"]
+
+
 @pytest.mark.parametrize(
     ("states", "book", "question"),
     [

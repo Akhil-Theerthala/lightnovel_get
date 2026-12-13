@@ -545,8 +545,10 @@ def _forget_novel(
     text: str, store: Store, interactive: bool, out: Console, err: Console
 ) -> int:
     records = store.novels()
-    if re.fullmatch("[0-9]+", text) and 1 <= int(text) <= len(records):
-        matches = [records[int(text) - 1]]
+    rows = {str(number): record for number, record in enumerate(records, 1)}
+    row = rows.get(text.lstrip("0")) if re.fullmatch("[0-9]+", text) else None
+    if row is not None:
+        matches = [row]
     else:
         wanted = norm(text)
         matches = [r for r in records if wanted and norm(r.novel.title) == wanted]
