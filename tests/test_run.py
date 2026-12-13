@@ -1282,7 +1282,9 @@ def test_update_makes_no_row_for_a_novel_that_went_away_during_its_page_request(
     assert exit_code(results) == 0
 
 
-def test_update_gives_one_line_for_an_error_before_the_download(store, library):
+def test_an_error_before_the_download_gives_the_novel_a_skip_with_the_error(
+    store, library
+):
     shelf, _ = library
     shelf.failures[NORTH_A] = NotFoundError(NORTH_A, "HTTP 404")
     shelf.add(NORTH_B, 1)
@@ -1300,7 +1302,9 @@ def test_update_gives_one_line_for_an_error_before_the_download(store, library):
     assert exit_code(results) == 1
 
 
-def test_update_gives_one_line_for_a_store_error_of_the_novel_page(store, library):
+def test_a_store_error_of_the_novel_page_gives_the_novel_a_skip_with_the_error(
+    store, library
+):
     shelf, _ = library
     shelf.name = "other"
 

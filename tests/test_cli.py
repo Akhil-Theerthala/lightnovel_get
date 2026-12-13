@@ -4,6 +4,7 @@ import fcntl
 import functools
 import io
 import os
+import random
 import re
 import shlex
 import sqlite3
@@ -1080,6 +1081,31 @@ def test_a_text_with_no_character_for_a_query_is_no_novel_with_no_terminal(
         "",
         f"{USAGE_LINE}lightnovel-get: error: give a novel name or a novel address\n",
     )
+
+
+@pytest.mark.parametrize(
+    ("answer", "query"),
+    [("--update", "update"), ("--list", "list"), ("--forget", "forget")],
+)
+def test_an_answer_with_the_text_of_a_flag_is_a_novel_name(
+    home, capsys, type_answers, answer, query
+):
+    shelve(home, "Amber Gate", AMBER, "fake", (DONE,))
+    source = SearchingSource()
+    type_answers(answer)
+
+    code = main([], make_sources=lambda fetcher: (source,), home=home)
+
+    assert code == 1
+    assert source.queries == [query]
+    assert capsys.readouterr() == (
+        "Novel name or address: ",
+        (
+            f'Fake has no novel that matches "{answer}". Examine the spelling,'
+            " or paste the address of the novel from your browser.\n"
+        ),
+    )
+    assert library_of(home) == ["Amber Gate"]
 
 
 @pytest.mark.parametrize("text", ["!!!", "the"])
@@ -5902,6 +5928,58 @@ def test_forget_with_no_terminal_removes_nothing(home, shelved, capsys, monkeypa
         ),
     )
     assert library_of(home) == ["Amber Gate", "The Lantern Archivist", "Cinder Row"]
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        (
+            "me not",
+            (
+                'No novel "me not" is in your library. To see the novels of your library,'
+                " type: lightnovel-get --list"
+            ),
+        ),
+        (
+            "amber gate",
+            (
+                "2 novels in your library have this title."
+                " Give the number of the novel from: lightnovel-get --list"
+            ),
+        ),
+    ],
+    ids=["no match", "two matches"],
+)
+def test_forget_with_no_terminal_finds_the_novel_before_it_examines_the_input(
+    home, capsys, text, line
+):
+    shelve(home, "Amber Gate", AMBER, "fake")
+    shelve(home, "Amber Gate", CINDER, "other")
+
+    code = main(["--forget", *text.split()], make_sources=no_sources, home=home)
+
+    assert code == 2
+    assert capsys.readouterr() == ("", f"{line}\n")
+    assert library_of(home) == ["Amber Gate", "Amber Gate"]
+
+
+def test_forget_does_not_make_the_library_file_smaller(home, capsys, monkeypatch):
+    shelve(home, "Amber Gate", AMBER, "fake", (PENDING,) * 50)
+    store = Store.open(home)
+    try:
+        novel_id = store.novel_at(AMBER).id
+        for n in range(1, 51):
+            text = random.Random(n).randbytes(4000).hex()
+            store.save_body(novel_id, f"{AMBER}#{n}", text, NOW)
+    finally:
+        store.close()
+    library = home / "library.sqlite3"
+    before = library.stat().st_size
+
+    assert forget_in_a_terminal(home, monkeypatch, "1") == 0
+
+    assert library_of(home) == []
+    assert library.stat().st_size >= before > 100_000
 
 
 class Forgetting(Shelf):
