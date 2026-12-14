@@ -5633,6 +5633,22 @@ def test_the_second_number_of_stored_is_the_larger_chapter_count(
     assert capsys.readouterr() == (table, "")
 
 
+def test_the_second_number_of_stored_counts_the_chapter_rows_that_are_not_stored(
+    home, capsys
+):
+    shelve(home, "Amber Gate", AMBER, "fake", (DONE,) * 10 + (PENDING,) * 110, total=70)
+
+    assert main(["--list"], make_sources=no_sources, home=home) == 0
+
+    assert capsys.readouterr() == (
+        (
+            "  #  Title        Source   Stored   Locked  Book\n"
+            "  1  Amber Gate   fake     10/120   0       -\n"
+        ),
+        "",
+    )
+
+
 def forget_in_a_terminal(home: Path, monkeypatch, *argv: str, answers=("y",)) -> int:
     monkeypatch.setattr("lightnovel_get.cli.Fetcher", no_sources)
     monkeypatch.setattr("sys.stdin", Terminal("".join(a + "\n" for a in answers)))
