@@ -5246,6 +5246,35 @@ def test_update_names_a_book_path_that_cannot_be_read_and_continues(
     )
 
 
+@NOT_ROOT
+def test_update_names_a_link_to_a_book_path_that_cannot_be_read_and_continues(
+    home, books, capsys
+):
+    shelf = Shelf()
+    for url in (AMBER, BRASS):
+        on_shelf(home, shelf, url, "-o", str(books))
+    shelf.requests.clear()
+    capsys.readouterr()
+
+    with unreadable_book(books, "a folder with mode 000") as (target, _):
+        link = books / "Amber Gate link.epub"
+        link.symlink_to(target)
+        remember_book(home, AMBER, link)
+        code = on_shelf(home, shelf, "--update")
+
+    assert code == 1
+    assert shelf.requests == [BRASS]
+    assert update_lines(capsys) == (
+        ["Checking 2 novels in your library...", BRASS_SAME],
+        [
+            (
+                "Amber Gate: ~/Books/Amber Gate link.epub cannot be read:"
+                " Permission denied. The book was not updated."
+            )
+        ],
+    )
+
+
 def test_update_stops_the_host_name_of_a_novel_whose_request_went_to_a_second_one(
     home, shelf, capsys
 ):
@@ -5909,6 +5938,28 @@ def test_the_question_of_forget_has_no_book_line_for_a_path_that_cannot_be_read(
         "",
     )
     assert library_of(home) == []
+
+
+def test_the_question_of_forget_names_the_book_at_a_link_to_a_file(
+    home, books, capsys, monkeypatch
+):
+    books.mkdir(parents=True)
+    (books / "Amber Gate.epub").write_bytes(b"x")
+    link = books / "Amber Gate link.epub"
+    link.symlink_to(books / "Amber Gate.epub")
+    shelve(home, "Amber Gate", AMBER, "fake", (DONE,), link)
+
+    assert forget_in_a_terminal(home, monkeypatch, "1", answers=("n",)) == 1
+
+    assert capsys.readouterr() == (
+        (
+            'Remove "Amber Gate" and its 1 stored chapter from the library?\n'
+            "The book ~/Books/Amber Gate link.epub stays. [y/N]: "
+            "Nothing was removed.\n"
+        ),
+        "",
+    )
+    assert library_of(home) == ["Amber Gate"]
 
 
 def test_the_question_of_forget_has_no_book_line_for_a_folder_at_the_book_path(
