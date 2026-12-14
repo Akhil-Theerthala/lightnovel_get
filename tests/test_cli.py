@@ -5798,6 +5798,37 @@ def test_a_text_that_is_not_a_number_of_the_table_is_a_title(
 
 
 @pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        (
+            " 1",
+            (
+                'No novel " 1" is in your library. To see the novels of your library,'
+                " type: lightnovel-get --list\n"
+            ),
+        ),
+        (
+            "1 ",
+            (
+                'No novel "1 " is in your library. To see the novels of your library,'
+                " type: lightnovel-get --list\n"
+            ),
+        ),
+    ],
+    ids=["a space before 1", "a space after 1"],
+)
+def test_a_space_before_or_after_a_number_of_the_table_makes_the_text_a_title(
+    home, capsys, monkeypatch, text, line
+):
+    two_shelved(home)
+
+    assert forget_in_a_terminal(home, monkeypatch, text) == 2
+
+    assert capsys.readouterr() == ("", line)
+    assert library_of(home) == ["Amber Gate", "Brass Tide"]
+
+
+@pytest.mark.parametrize(
     ("states", "book", "question"),
     [
         (
